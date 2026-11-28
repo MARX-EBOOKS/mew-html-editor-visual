@@ -28,7 +28,7 @@
   const PDF_SETTINGS_KEY = "readerPdfSettings.v1";
   const PDF_DEFAULTS = { brightness: 100, paper: "#ffffff", ink: "#000000", invert: false, horizontal: false, scale: "page-width" };
   let pdfSettings = { ...PDF_DEFAULTS };
-  const PDF_DIRECT_HTML = `<svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><div class="pdf-tools"><div class="pdf-group"><button id="direction" type="button">左右翻页</button><button id="settings" type="button">显示设置</button></div><div class="pdf-tools-end"><div class="pdf-group pdf-zoom"><button id="zoomOut" type="button" aria-label="缩小 PDF" title="缩小 PDF（Ctrl+−）">−</button><input id="zoomValue" type="text" inputmode="decimal" maxlength="8" value="页宽" aria-label="PDF 缩放比例" title="输入 25%–1000% 并按回车；输入“页宽”恢复适合页宽；PDF 区域支持 Ctrl+滚轮及 Ctrl+＋/−"><button id="zoomIn" type="button" aria-label="放大 PDF" title="放大 PDF（Ctrl+＋）">＋</button></div></div></div><div id="stage"><div id="viewer" class="pdfViewer"></div><p id="missing">正在载入 PDF…</p></div><dialog id="settingsDialog"><form method="dialog"><header><strong>扫描件显示设置</strong><button value="close">×</button></header><label>亮度 <output id="brightnessValue"></output><input id="brightness" type="range" min="50" max="160"></label><label>背景色 <input id="paper" type="color"></label><label>文字色 <input id="ink" type="color"></label><label class="toggle"><input id="invert" type="checkbox">反色</label><footer><button id="reset" type="button">恢复默认</button><button value="close">完成</button></footer></form></dialog>`;
+  const PDF_DIRECT_HTML = `<svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><div class="pdf-tools"><div class="pdf-group"><button id="direction" type="button">左右翻页</button><button id="settings" type="button">显示设置</button></div><div class="pdf-tools-end"><div class="pdf-group pdf-zoom"><button id="zoomOut" type="button" aria-label="缩小 PDF" title="缩小 PDF（Ctrl+−）">−</button><input id="zoomValue" type="text" inputmode="decimal" maxlength="8" value="页宽" aria-label="PDF 缩放比例" title="输入 25%–1000% 并按回车；输入“页宽”恢复适合页宽；PDF 区域支持 Ctrl+滚轮及 Ctrl+＋/−"><button id="zoomIn" type="button" aria-label="放大 PDF" title="放大 PDF（Ctrl+＋）">＋</button></div></div></div><div id="stage" lang="und"><div id="viewer" class="pdfViewer"></div><p id="missing">正在载入 PDF…</p></div><dialog id="settingsDialog"><form method="dialog"><header><strong>扫描件显示设置</strong><button value="close">×</button></header><label>亮度 <output id="brightnessValue"></output><input id="brightness" type="range" min="50" max="160"></label><label>背景色 <input id="paper" type="color"></label><label>文字色 <input id="ink" type="color"></label><label class="toggle"><input id="invert" type="checkbox">反色</label><footer><button id="reset" type="button">恢复默认</button><button value="close">完成</button></footer></form></dialog>`;
 
   function emit(name, ...args) {
     return listeners[name]?.(...args);
@@ -327,7 +327,7 @@
     byId("saveBtn").disabled = !view.editable;
     updatePdfTocNavigation();
     document.querySelectorAll("#tocList a[data-page]").forEach((link) =>
-      link.classList.toggle("active", Number(link.dataset.page) === view.chapterPage));
+      link.classList.toggle("active", String(link.dataset.page) === String(view.chapterPage)));
   }
 
   function renderTools(tags, attrs) {
@@ -725,7 +725,7 @@
     bind("pageForm", "submit", (event) => {
       event.preventDefault();
       const input = byId("pageInput");
-      const page = Number(input.value);
+      const page = input.value;
       input.blur();
       emit("page", page);
     });
@@ -743,7 +743,7 @@
         await pdfLinkService.goToDestination(item.destination);
       } else {
         setToc(false);
-        emit("page", Number(link.dataset.page));
+        emit("page", link.dataset.page);
       }
     });
     bind("darkBtn", "click", () => setTheme(!body.classList.contains("dark")));
@@ -840,8 +840,11 @@
     getPdfViewer: () => pdfViewer,
     getSourceEditor: workbench => listeners.sourceEditor?.(workbench),
     getPdfSourcePages: () => (pdfPageLabels || []).flatMap((label, index) => {
-      const page = Number(String(label).match(/^(\d+)/)?.[1]);
-      return page >= sourcePageRange[0] && page < sourcePageRange[1] ? [index + 1] : [];
+      const text = String(label).trim(), number = Number(text);
+      const page = Number.isSafeInteger(number) ? number : text;
+      return (typeof page === "number" && typeof sourcePageRange[0] === "number"
+        ? page >= sourcePageRange[0] && (typeof sourcePageRange[1] !== "number" || page < sourcePageRange[1])
+        : page === sourcePageRange[0]) ? [index + 1] : [];
     })
   };
 

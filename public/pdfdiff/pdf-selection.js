@@ -22,7 +22,6 @@
   const cleanup = [], editors = new WeakSet(), selectionDocuments = new WeakSet();
   let selecting = false, pendingDifference = null;
   const layers = new Map();
-  const pageResults = new WeakMap();
   const preparationPages = new Set();
   const editIdleDelay = 350;
   let preparationTask = null, lastInteraction = 0, lastIndexYield = 0, lastEdit = -Infinity;
@@ -49,15 +48,18 @@
       : activeEditor; } catch { return null; }
   }
   const sourcePages = () => window.ReaderUI?.getPdfSourcePages?.();
-  review.locator.options = options;
+  Object.assign(review.locator.options, options);
   Object.assign(review.locator.environment, {
     document, getPdf: () => viewer?.pdfDocument, getSourcePages: sourcePages,
+    getSourceIndex() {
+      const editor = currentEditor();
+      return editor?.document && review.locator.editorSourceIndex(editor.document);
+    },
     getTargets() {
       const pdf = viewer?.pdfDocument, numbers = sourcePages();
       if (window.ReaderUI?.getSourceEditor && !currentEditor()) return [];
-      return [...new Set([...layers.values()].filter(page => page.pdf === pdf
-        && (!numbers || numbers.includes(Number(page.layer.closest('.page')?.dataset.pageNumber)))).concat(
-        review.locator.getDocumentIndex(pdf, numbers) || []))];
+      return [...layers.values()].filter(page => page.pdf === pdf && (!numbers || numbers.includes(page.number))
+        && page.columnText === review.locator.columnText(pdf, page.number));
     },
     getVisiblePages: (numbers = sourcePages()) => visiblePages().filter(number => !numbers || numbers.includes(number)).map(number => ({ number, index: layerIndex(viewer.getPageView(number - 1)?.div) })),
     isCurrent: pdf => selectionHighlight && !stopped && viewer?.pdfDocument === pdf,
@@ -86,11 +88,14 @@
       const model = editor?.getModel();
       if (!model || !viewer?.pdfDocument || key && !diffHighlight || !items?.length && !key) return;
       const data = review.locator.reviewLists.get(items);
-      const entries = data?.entries || items.map(item => item.pdfSource || review.locator.sourceEntry(review.locator.editorSourceIndex(model), item.sourceStart, item.sourceEnd, true));
+      // One index owns both the candidate offsets and the rendered page mappings, so a
+      // candidate list arriving from the paired window is re-anchored on the PDF side.
+      const index = data?.index || review.locator.editorSourceIndex(editor.document);
+      const entries = data?.entries || items.map(item => index.candidateEntry(item));
       const pointer = { editor, model, version: model.getVersionId?.(), pdf: viewer?.pdfDocument, entries, key };
       if (key) defaultPointer = pointer;
       else reviewPointer = pointer;
-      if (!key && selectionHighlight && !entries.every(entry => contexts.some(context => context.index === entry.index && context.start <= entry.start && context.end >= entry.end)))
+      if (!key && !entries.every(entry => contexts.some(context => context.index === entry.index && context.start <= entry.start && context.end >= entry.end)))
         return select(entries, true);
       schedule();
     },
@@ -166,14 +171,20 @@
   }
   function clearLayers() { for (const div of layers.keys()) clearLayer(div); }
   function clearLayer(div, records) {
-    if (records && !records.some(({ type, target, addedNodes, removedNodes }) => type === 'childList'
+    // PDF.js toggles the text layer's selection classes between pointerdown and pointerup.
+    // Keep the marker and its notices available for the click's hit test.
+    if (records && !records.some(({ type, target, attributeName, addedNodes, removedNodes }) => type === 'childList'
       ? [...addedNodes, ...removedNodes].some(node => node.textContent)
-      : type === 'characterData' || target !== layers.get(div)?.layer && target.textContent)) return false;
-    layers.get(div)?.observer.disconnect(); return layers.delete(div);
+      : type === 'characterData' || (target !== layers.get(div)?.layer || attributeName !== 'class') && target.textContent)) return false;
+    layers.get(div)?.observer.disconnect();
+    if (!layers.delete(div)) return false;
+    review.highlights.paintHighlight(div, [], options.color);
+    review.highlights.paintHighlight(div, [], options.color, true);
+    return true;
   }
   function currentPointer(pointer) {
     return pointer.pdf === viewer?.pdfDocument && pointer.editor === currentEditor() && pointer.model === pointer.editor.getModel()
-      && (pointer === reviewPointer || pointer.version === pointer.model.getVersionId?.());
+      && pointer.version === pointer.model.getVersionId?.();
   }
   function resetPdf() {
     defaultPointer = null;
@@ -188,12 +199,13 @@
     if (!selectionHighlight && entries.length) return;
     ++selectionRevision;
     if (entries.length) lastInteraction = performance.now();
-    const decode = text => (plain ? String(text || "") : review.locator.sourceIndex(String(text || "")).raw).trim();
+    const decode = text => (plain ? String(text || "") : new window.MewEditorCore.DocumentModel({ text: String(text || "") }).parse(document).raw).trim();
     contexts = entries.map(input => {
       const entry = input && typeof input === 'object' ? input : { text: input }, text = entry.text, value = entry.marked ? text : decode(text);
       const start = entry.start + (plain && !entry.marked ? text.length - text.trimStart().length : 0);
       return { text: value, before: decode(entry.before || "").slice(-160),
-        after: decode(entry.after || "").slice(0, 160), index: entry.index, start, end: start + value.length, marked: entry.marked };
+        after: decode(entry.after || "").slice(0, 160), index: entry.index, start, end: start + value.length,
+        marked: entry.marked, difference: entry.difference };
     }).filter(entry => entry.text || entry.marked);
     status.differences = [];
     locationSearch = null;
@@ -232,10 +244,9 @@
       const interact = () => { lastInteraction = performance.now(); };
       for (const name of ["wheel", "touchstart", "pointerdown", "keydown"]) listen(node, name, interact, { passive: true });
     }
-    let readTimer = null, selectionTimer = null;
-    cleanup.push(() => { clearTimeout(readTimer); clearTimeout(selectionTimer); });
+    let readTimer = null;
+    cleanup.push(() => clearTimeout(readTimer));
     const read = event => {
-      clearTimeout(selectionTimer);
       if (syncingPdf || window.ReaderUI?.getSourceEditor && editor !== currentEditor()) return;
       if (event?.changes || readTimer !== null) {
         if (event?.changes) lastEdit = event.isFlush ? -Infinity : performance.now();
@@ -247,29 +258,28 @@
       if (!selectionHighlight) { queueWarm(); return; }
       activeEditor = editor;
       const model = editor.getModel();
-      let marked = false;
-      const ranges = model ? (editor.getSelections() || []).map(range => {
-        const mark = review.highlights.selectionRange(editor, event, range);
-        if (mark) { marked = true; return mark; }
-        return range;
-      }) : [];
-      if (!marked && !ranges.some(range => model.getOffsetAt(range.getEndPosition()) > model.getOffsetAt(range.getStartPosition()))) { select([]); if (viewer) queueWarm(); return; }
-      review.locator.editorSourceIndex(model);
-      if (viewer && review.locator.index.preparation?.pdf !== viewer.pdfDocument) queueWarm();
-      const entries = ranges.map(range => {
+      let index;
+      const entries = model ? (editor.getSelections() || []).flatMap(range => {
+        const selected = review.highlights.selectionRange(editor, event, range), mark = selected?.range;
+        range = mark || range;
         const start = model.getOffsetAt(range.getStartPosition()), end = model.getOffsetAt(range.getEndPosition());
-        const a = window.PdfSelectionDiff.lowerBound(review.locator.index.ends, start + 1), b = window.PdfSelectionDiff.lowerBound(review.locator.index.starts, end);
-        return review.locator.sourceEntry(review.locator.index, a, b, marked, end > start ? undefined : "");
-      });
+        if (!mark && start === end) return [];
+        index ||= review.locator.editorSourceIndex(editor.document);
+        const a = window.PdfSelectionDiff.lowerBound(index.ends, start + 1), b = window.PdfSelectionDiff.lowerBound(index.starts, end);
+        // Each decoration owns its candidate; fragments do not need to rediscover
+        // a nearby text candidate and turn a font click into a text review.
+        const item = selected?.item;
+        return [item ? index.candidateEntry(item) : index.entry(a, b, !!mark)];
+      }) : [];
+      if (viewer && (!index || index.prepared?.pdf !== viewer.pdfDocument)) queueWarm();
       select(entries, true);
 
     };
     for (const name of ["onDidChangeCursorSelection", "onDidChangeModel", "onDidChangeModelContent"]) {
       const subscription = editor[name]?.(event => {
         if (name !== "onDidChangeCursorSelection") { read(event); return; }
-        clearTimeout(selectionTimer);
         lastInteraction = performance.now();
-        selectionTimer = setTimeout(() => read(event), event.source === "mouse" ? 100 : 0);
+        read(event);
       });
       if (subscription) cleanup.push(() => subscription.dispose());
     }
@@ -322,10 +332,9 @@
         if (["pagesinit", "scalechanging", "rotationchanging"].includes(event)) { clearLayers(); review.highlights.clearHighlights(); }
         if (event === "textlayerrendered" && performance.now() - lastEdit >= editIdleDelay) {
           warm([data.pageNumber]);
-          void refreshReviewPointer().catch(error => console.warn('[PDF selection highlight] Pointer unavailable:', error));
         }
         else queueWarm(data?.pageNumber);
-        if (contexts.length || reviewPointer) schedule();
+        if (contexts.length || reviewPointer || defaultPointer) schedule();
       };
       instance.eventBus.on(event, update);
       cleanup.push(() => instance.eventBus.off(event, update));
@@ -367,7 +376,7 @@
     if (performance.now() - lastEdit < editIdleDelay) return;
     const editor = currentEditor();
     window.dispatchEvent(new CustomEvent('pdf-selection-sources', { detail: {
-      editor: editor || activeEditor, pdf: viewer?.pdfDocument, targets: review.locator.environment.getTargets(),
+      editor: editor || activeEditor, pdf: viewer?.pdfDocument,
       enabled: sourceDiffHighlight, diffEnabled: diffHighlight
     } }));
   }
@@ -411,6 +420,9 @@
   trackSelection(document);
   listen(document, "selectionchange", selectFromPdf);
   listen(window, "resize", schedule);
+  if (document.fonts) listen(document.fonts, 'loadingdone', () => {
+    clearLayers(); queueWarm(); schedule();
+  });
   listen(window, "pagehide", () => api.stop());
   const originalOpen = window.open;
   function open(...args) {
@@ -457,19 +469,22 @@
       const div = event?.target?.closest?.('.page'), painted = div && review.highlights.getHighlight(div, true);
       const page = div?.getBoundingClientRect();
       const x = page && (event.clientX - page.left) / page.width;
+      const y = page && (event.clientY - page.top) / page.height;
+      const distance = box => Math.hypot(Math.max(box.x - x, x - box.x - box.w, 0) * page.width,
+        Math.max(box.y - y, y - box.y - box.h, 0) * page.height);
       const notice = painted?.notices?.filter(({ box }) => box
-        && event.clientX >= page.left + box.x * page.width - 3 && event.clientX <= page.left + (box.x + box.w) * page.width + 3
-        && event.clientY >= page.top + box.y * page.height && event.clientY <= page.top + (box.y + box.h) * page.height)
-        .sort(({ box: a, missing: am }, { box: b, missing: bm }) => Math.max(a.x - x, x - a.x - a.w, 0) - Math.max(b.x - x, x - b.x - b.w, 0)
+        && event.clientX >= page.left + box.x * page.width - (box.caret ? 8 : 3) && event.clientX <= page.left + (box.x + box.w) * page.width + (box.caret ? 8 : 3)
+        && event.clientY >= page.top + box.y * page.height - (box.caret ? 3 : 0) && event.clientY <= page.top + (box.y + box.h) * page.height + (box.caret ? 3 : 0))
+        .sort(({ box: a, missing: am }, { box: b, missing: bm }) => distance(a) - distance(b)
           || Math.abs(x - a.x - a.w / 2) - Math.abs(x - b.x - b.w / 2) || Number(!!bm) - Number(!!am))[0];
-      if (notice) { notifiedSelection = null; publishDifferences(div, painted, [notice], true); }
+      if (notice) { notifiedSelection = null; publishDifferences(div, painted, [notice], true, 'pdf'); }
       else if (event?.type === 'pointerup' && viewer.container.contains(event.target)) {
         api.clearReviewPointer();
         select([]);
       }
       return;
     }
-    if (!selectionHighlight || event?.type === 'pointerup') return;
+    if (event?.type === 'pointerup') return;
     const range = native.getRangeAt(0), chunks = [], scope = sourcePages();
     const ancestor = range.commonAncestorContainer;
     const page = (ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement)?.closest(".page");
@@ -479,6 +494,7 @@
       if (!layer || !range.intersectsNode(layer)) continue;
       if (scope && !scope.includes(Number(div.dataset.pageNumber))) return;
       const index = layerIndex(div);
+      if (!index) continue;
       let start = 0, end = index.raw.length;
       for (const part of index.parts) {
         if (range.startContainer === part.node) start = part.start + range.startOffset;
@@ -494,16 +510,16 @@
     const model = editor?.getModel();
     if (!model || !editor.setSelection) return;
     activeEditor = editor;
-    const index = review.locator.editorSourceIndex(model), { hit, difference } = locateSource(index, chunks);
+    const index = review.locator.editorSourceIndex(editor.document), { hit, range: missingAnchor, difference } = index.locateSource(chunks);
     select([]);
     for (const chunk of chunks) {
-      const result = nativeBoxes(chunk.div, [], [{ range: { start: chunk.start, end: chunk.end }, difference }]);
+      const result = nativeBoxes(chunk.div, [], [{ range: missingAnchor || { start: chunk.start, end: chunk.end }, difference }]);
       paint(chunk.div, result.boxes, result.notices.map(notice => ({ ...notice, source: hit && { index, start: hit.start, end: hit.end } })));
     }
     report("idle", { mode: "pdf-selection", differences: difference ? [difference] : [] });
     if (!hit) return; // An ambiguous match must not move the editor selection.
     publishSources();
-    const target = window.PdfSelectionDiff.rangeAt(model, hit.start, hit.end, index);
+    const target = editor.document.rangeAt(hit.start, hit.end, true);
     syncingPdf = true;
     try {
       editor.setSelection(target);
@@ -526,191 +542,58 @@
   function layerIndex(div) {
     const layer = div?.querySelector(".textLayer");
     if (!layer || !layer.getClientRects().length) return null;
-    const cached = layers.get(div);
-    if (cached?.layer === layer && cached.pdf === viewer?.pdfDocument && cached.width === div.clientWidth && cached.height === div.clientHeight && !clearLayer(div, cached.observer.takeRecords())) return cached;
-    clearLayer(div);
-    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT), parts = [];
     const number = Number(div.dataset.pageNumber) || viewer?.currentPageNumber;
+    const pdf = viewer?.pdfDocument, columnText = review.locator.columnText(pdf, number);
+    const cached = layers.get(div);
+    if (cached?.layer === layer && cached.pdf === pdf && cached.columnText === columnText
+      && cached.width === div.clientWidth && cached.height === div.clientHeight && !clearLayer(div, cached.observer.takeRecords())) return cached;
+    clearLayer(div);
+    const parts = [];
     const view = viewer?.getPageView(number - 1);
-    const pdf = viewer?.pdfDocument;
-    const fontAt = review.locator.layerFonts(view, layer, () => {
+    const fontAt = review.layerFonts(view, layer, () => {
       if (stopped || !selectionHighlight || viewer?.pdfDocument !== pdf) return;
       clearLayer(div); queueWarm(number);
       if (!document.getSelection()?.isCollapsed) selectFromPdf();
-      else if (contexts.length || reviewPointer) schedule();
+      else if (contexts.length || reviewPointer || defaultPointer) schedule();
     });
-    const spanSet = new Set(fontAt.spans);
-    const measurement = document.createRange(), elementFonts = new Map(), nodes = [];
-    let raw = "", previous = null, previousElement = null, node;
-    while ((node = walker.nextNode())) {
-      // Keep OCR space spans; rendered glyph widths cannot reconstruct every word gap.
-      if (!node.textContent || !node.textContent.trim() && node.parentElement === layer) continue;
-      let element = node;
-      while (element !== layer && !spanSet.has(element)) element = element.parentNode;
-      if (element === layer) element = node.parentElement;
-      measurement.selectNodeContents(node);
-      const item = fontAt.items?.get(element);
-      const box = item ? { bottom: -review.locator.textItemBaseline(item), height: item.height,
-        left: item.transform[4], right: item.transform[4] + item.width } : measurement.getBoundingClientRect();
-      nodes.push({ node, element, box });
-    }
-    for (const { node, element, box } of nodes.sort((a, b) =>
-      Math.round((a.box.bottom - b.box.bottom) / Math.max(a.box.height, b.box.height)) || a.box.left - b.box.left)) {
-      if (previous && element !== previousElement) {
-        const lineBreak = Math.abs(box.bottom - previous.bottom) > Math.max(box.height, previous.height) * 0.5;
-        if (lineBreak) raw += "\n";
-        else if (box.left - previous.right > Math.max(box.height, previous.height) * 0.08) raw += " ";
+    const text = columnText || fontAt.text;
+    if (!text || fontAt.items.size !== text.parts.length) return null;
+    const { raw, breaks, horizontal } = text;
+    const spans = new Map([...fontAt.items].map(([span, item]) => [item, span]));
+    // The DOM supplies nodes and fonts; PDF text owns ordering, spaces and offsets.
+    for (const part of text.parts) {
+      const span = spans.get(part.item), font = fontAt(span);
+      const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+      let start = part.start, node;
+      while ((node = walker.nextNode())) {
+        const end = start + node.textContent.length;
+        if (end > start) parts.push({ node, start, end, font });
+        start = end;
       }
-      if (!elementFonts.has(element)) elementFonts.set(element, fontAt?.(element));
-      parts.push({ node, start: raw.length, end: raw.length + node.textContent.length, font: elementFonts.get(element) });
-      raw += node.textContent; previous = box; previousElement = element;
     }
     const observer = new MutationObserver(records => {
       if (!clearLayer(div, records)) return;
       queueWarm(number);
-      if (contexts.length || reviewPointer) schedule();
+      if (contexts.length || reviewPointer || defaultPointer) schedule();
     });
     observer.observe(layer, { subtree: true, childList: true, characterData: true, attributes: true });
-    const index = new window.PdfSelectionDiff.PdfSourceIndex(review.locator, { layer, raw, parts, observer, pdf, width: div.clientWidth, height: div.clientHeight });
+    const index = new window.PdfSelectionDiff.PdfConnections(review.locator, { layer, raw, parts, breaks, horizontal, observer, pdf, number, columnText, width: div.clientWidth, height: div.clientHeight });
     layers.set(div, index);
     return index;
-  }
-  function findLocations(pdf, entries, visibleOnly = false) {
-    const scope = window.ReaderUI?.getPdfSourcePages?.();
-    const documentIndex = review.locator.getDocumentIndex(pdf, scope);
-    const visible = review.locator.environment.getVisiblePages?.() || [], pageIndexes = visible.map(page => page.index);
-    for (const source of new Set(entries.map(entry => entry.index).filter(Boolean)))
-      source?.diff(pageIndexes, pdf);
-    entries = entries.flatMap(entry => {
-      if (!visibleOnly && !entry.marked) return [entry];
-      const connections = entry.index?.connectionPairs([...pageIndexes, documentIndex]);
-      if (!connections?.length || connections.some(([range]) => range.start <= entry.start && range.end >= entry.end)) return [entry];
-      const ranges = [...connections.map(([range]) => range),
-        ...(entry.index.preparation?.differences || entry.index.differences).items
-          .filter(item => item.missing).map(item => ({ start: item.sourceStart, end: item.sourceEnd }))]
-        .map(range => [Math.max(entry.start, range.start), Math.min(entry.end, range.end)]).filter(([start, end]) => end > start);
-      return ranges.length ? ranges.map(([start, end]) => review.locator.sourceEntry(entry.index, start, end, entry.marked)) : [entry];
-    });
-    const locations = entries.map(entry => {
-      let index = documentIndex, hit = null, number;
-      for (const page of visible) {
-        hit = page.index && entry.index && entry.index.connectedRange(page.index, entry.start, entry.end, false, undefined, true);
-        if (!hit) continue;
-        ({ index, number } = page);
-        break;
-      }
-      if (!hit && index) hit = (entry.index && entry.index.connectedRange(index, entry.start, entry.end, false, undefined, true))
-        || (!visibleOnly && index.locate(entry, entry.index && index.pageScopes.get(entry.index)?.scope));
-      const missing = (!hit || entry.marked && entry.start === entry.end) && review.locator.textEnabled && entry.index
-        && (entry.index.preparation?.differences || entry.index.differences).items
-        .find(item => item.missing && (entry.start === entry.end ? entry.marked && entry.start >= item.sourceStart && entry.start <= item.sourceEnd
-          : entry.start < item.sourceEnd && entry.end > item.sourceStart));
-      if (missing) {
-        const source = { index: entry.index, start: entry.start < entry.end ? Math.max(entry.start, missing.sourceStart) : missing.sourceStart,
-          end: entry.start < entry.end ? Math.min(entry.end, missing.sourceEnd) : missing.sourceEnd };
-        const difference = { html: entry.index.raw.slice(source.start, source.end), pdf: '', missing: true };
-        const targets = visible.flatMap(({ number, index }) => {
-          const range = index?.raw.trim() && entry.index.missingRange(index, missing.sourceStart, missing.sourceEnd, entry.start, entry.end);
-          return range && range.end > range.start ? [{ pageNumber: number, range,
-            start: source.start, end: source.end, marked: true, text: '', source, difference }] : [];
-        });
-        return { entry, targets, notice: { ...difference, source } };
-      }
-      if (!hit) return { entry, targets: [], queries: entry.index ? [] : [entry.text] };
-      const connection = hit.connection || (entry.index && entry.index.rememberConnection(entry.start, entry.end, index, hit));
-      const counterpart = index.raw.slice(hit.start, hit.end);
-      const difference = hit.approximate || entry.text !== counterpart ? { html: entry.text, pdf: counterpart } : null;
-      const pages = index.pages || [{ number, start: 0, end: index.raw.length, parts: index.parts }];
-      const targets = pages.filter(page => hit.start === hit.end ? hit.start >= page.start && hit.start <= page.end
-        : hit.start < page.end && hit.end > page.start).map(page => {
-        const start = Math.max(hit.start, page.start), end = Math.min(hit.end, page.end);
-        const target = { pageNumber: page.number, item: page.parts.find(part => part.end > start)?.item,
-          difference,
-          marked: entry.marked, text: index.raw.slice(start, end), before: index.raw.slice(Math.max(page.start, start - 160), start),
-          after: index.raw.slice(end, Math.min(page.end, end + 160)) };
-        if (target.difference && entry.index) target.source = { index: entry.index, start: entry.start, end: entry.end };
-        const sourceRange = entry.marked || entry.start === entry.end ? entry : entry.index && entry.index.connectedRange(index, start, end, true, connection);
-        if (sourceRange || hit.start === hit.end) Object.assign(target, { index: entry.index,
-          start: sourceRange?.start ?? entry.start, end: sourceRange?.end ?? entry.end });
-        return target;
-      });
-      return { entry, targets, notice: entry.marked && difference && {
-        ...difference, source: entry.index && { index: entry.index, start: entry.start, end: entry.end } } };
-    });
-    // Reader searches stay within the current file's corresponding PDF pages.
-    if (visibleOnly || documentIndex || locations.every(location => location.targets.length)) return locations;
-    return review.locator.indexDocument(pdf, scope).then(index => index ? findLocations(pdf, entries) : locations);
-  }
-  function locateSource(index, chunks) {
-    const first = chunks[0], last = chunks.at(-1);
-    index?.diff(chunks.map(chunk => chunk.index), viewer?.pdfDocument);
-    const entry = {
-      text: chunks.map(({ index, start, end }) => index.raw.slice(start, end)).join("\n"),
-      before: first.index.raw.slice(Math.max(0, first.start - 160), first.start),
-      after: last.index.raw.slice(last.end, last.end + 160)
-    };
-    let hit = chunks.length === 1 && index.connectedRange(first.index, first.start, first.end, true);
-    if (!hit) {
-      const left = index.pageScopes.get(first.index)?.scope, right = index.pageScopes.get(last.index)?.scope;
-      const scope = left === right ? left : left && right && left.start <= right.start ? { start: left.start, end: right.end } : null;
-      hit = index.locate(entry, scope);
-    }
-    const html = hit && index.raw.slice(hit.start, hit.end);
-    const differs = hit && window.PdfSelectionDiff.significantText(html, index, hit.start) !== window.PdfSelectionDiff.significantText(entry.text);
-    const difference = !hit ? { message: "No reliable HTML match" } : differs ? { html, pdf: entry.text } : null;
-    if (chunks.length === 1 && hit && !hit.connection)
-      index.rememberConnection(hit.start, hit.end, first.index, { start: first.start, end: first.end });
-    return { hit, difference };
-  }
-  function locateLayer(index, queries, targets = []) {
-    const { raw } = index;
-    const hits = new Map();
-    const append = matches => {
-      for (const hit of matches) {
-        const key = `${hit.start}:${hit.end}`;
-        if (!hits.has(key) || hit.difference?.missing) hits.set(key, hit);
-      }
-    };
-    let focusHit = null;
-    for (const target of targets) {
-      const connection = target.index && target.index.connectedRange(index, target.start, target.end, false, undefined, true);
-      const hit = target.range || connection || index.locate(target);
-      if (hit) {
-        if (target.index && !connection) target.index.rememberConnection(target.start, target.end, index, hit);
-        hit.difference = target.difference || (hit.approximate ? { html: target.text, pdf: raw.slice(hit.start, hit.end) } : null);
-        hit.source = target.source || target.index && { index: target.index, start: target.start, end: target.end };
-        if (!focusHit) focusHit = hit;
-      }
-      // Unconfirmed default differences must not highlight unrelated occurrences.
-      append(hit ? [hit] : target.marked || target.index ? [] : index.matches([target.text]));
-    }
-    append(index.matches(queries));
-    return { hits: [...hits.values()], focusHit };
   }
   function nativeBoxes(div, queries, targets = []) {
     const index = layerIndex(div);
     if (!index) return { boxes: [], count: 0, pending: true };
-    const key = JSON.stringify([queries, targets.map(target =>
-      [target.text, target.before, target.after, target.difference, target.range, target.start, target.end, target.marked])]);
-    const source = targets.find(target => target.source)?.source.index || contexts[0]?.index;
-    let cached = pageResults.get(index);
-    if (!cached || cached.source !== source) {
-      cached = { source, results: new Map() };
-      pageResults.set(index, cached);
-    }
-    if (cached.results.has(key)) return cached.results.get(key);
-    const { hits, focusHit } = locateLayer(index, queries, targets);
+    const { hits, focusHit } = index.locateLayer(queries, targets);
     const result = review.highlights.measureHighlights(div, index, hits, focusHit);
     // Reuse the confirmed PDF item when its counterpart has no measurable text.
-    if (!result.notices.length) result.notices = targets.filter(target => target.marked && target.source && target.difference).map(target => {
+    if (!result.notices.length) result.notices = targets.filter(target => target.marked && target.source && target.difference && !target.difference.missing).map(target => {
       const viewport = viewer.getPageView(target.pageNumber - 1)?.viewport, item = target.item;
       const point = item && viewport?.convertToViewportPoint(item.transform[4], item.transform[5]);
       return { ...target.difference, source: target.source, box: point && {
         x: point[0] / viewport.width, y: (point[1] - item.height * viewport.scale) / viewport.height,
         w: 0, h: item.height * viewport.scale / viewport.height } };
     });
-    cached.results.set(key, result);
-    if (cached.results.size > 32) cached.results.delete(cached.results.keys().next().value);
     return result;
   }
   function paint(div, boxes, notices = []) {
@@ -721,7 +604,7 @@
     const pointer = reviewPointer || defaultPointer;
     if (!pointer || contexts.length) { review.highlights.clearHighlights(true); return; }
     if (stopped || !currentPointer(pointer)) { api.clearReviewPointer(pointer.editor); return; }
-    const found = findLocations(pointer.pdf, pointer.entries, !reviewPointer), locations = Array.isArray(found) ? found : await found;
+    const found = review.locator.findLocations(pointer.pdf, pointer.entries, !reviewPointer), locations = Array.isArray(found) ? found : await found;
     if (contexts.length || (reviewPointer || defaultPointer) !== pointer) return;
     if (!currentPointer(pointer)) { api.clearReviewPointer(pointer.editor); return; }
     const visible = new Set(), targets = locations.flatMap(location => location.targets);
@@ -732,10 +615,12 @@
       const result = nativeBoxes(div, [], targets.filter(target => target.pageNumber === number));
       // Painting a marker must not publish selection events that could reopen
       // the popup on its previous side during a window switch; clicks publish it.
-      // A text layer can be temporarily unavailable while PDF.js updates it.
-      // Keep the last mapped pointer until its replacement can be measured.
-      if (result.boxes.length) {
-        const painted = review.highlights.paintHighlight(div, result.boxes, options.color, true);
+      if (result.pending) {
+        review.highlights.paintHighlight(div, [], options.color, true);
+        continue;
+      }
+      const painted = review.highlights.paintHighlight(div, result.boxes, options.color, true);
+      if (painted) {
         painted.notices = result.notices;
         painted.node.classList.toggle('mew-pdf-default-highlight', !reviewPointer);
         painted.node.classList.toggle('mew-review-preview',
@@ -744,11 +629,11 @@
     }
     review.highlights.clearHighlights(true, visible);
   }
-  function publishDifferences(div, painted, notices, pointer = false) {
+  function publishDifferences(div, painted, notices, pointer = false, side) {
     // Publish mapping data only. The review adapter chooses where and how to show it.
     const editor = currentEditor(), model = editor?.getModel(), selected = selectionRevision;
     if (notices.length) setTimeout(function publish() {
-      if (!selectionHighlight || (!diffHighlight && !sourceDiffHighlight && !notices[0].missing) || !pointer && !selectionHighlight || stopped || selected !== selectionRevision || notifiedSelection === selected
+      if (!selectionHighlight || (!diffHighlight && !sourceDiffHighlight && !notices[0].missing) || stopped || selected !== selectionRevision || notifiedSelection === selected
         || div && !div.isConnected || painted && (!painted.node.isConnected || review.highlights.getHighlight(div, pointer) !== painted)) return;
       // Opening review selects its candidate; wait until the user's drag ends.
       if (selecting) { pendingDifference = publish; return; }
@@ -757,8 +642,7 @@
       const anchor = box && { left: page.left + box.x * page.width, top: page.top + box.y * page.height,
         bottom: page.top + (box.y + box.h) * page.height };
       window.dispatchEvent(new CustomEvent('pdf-selection-difference', { detail: {
-        editor, model, pdf: viewer?.pdfDocument, notices, anchor, anchorElement: div, anchorBox: box, interactionId,
-        targets: review.locator.environment.getTargets()
+        editor, model, pdf: viewer?.pdfDocument, notices, anchor, anchorElement: div, anchorBox: box, interactionId, side
       } }));
     }, 0);
   }
@@ -768,22 +652,27 @@
     const current = () => selectionHighlight && !stopped && run === revision && instance === viewer && pdf === viewer.pdfDocument;
     if (!locationSearch || locationSearch.pdf !== pdf) {
       report("searching", { error: null });
-      const entries = contexts.slice();
-      const found = findLocations(pdf, entries, entries.every(entry => entry.marked));
-      const search = locationSearch = { pdf, locations: Array.isArray(found) ? found : null };
+      const entries = contexts.slice(), marked = entries.every(entry => entry.marked);
+      const found = review.locator.findLocations(pdf, entries, marked);
+      const search = locationSearch = { pdf, locations: Array.isArray(found)
+        && (!marked || found.some(location => location.targets.length)) ? found : null };
       const complete = locations => {
         if (stopped || !selectionHighlight || locationSearch !== search || viewer?.pdfDocument !== pdf) return;
         search.locations = locations;
         schedule(-1);
       };
-      if (!search.locations) Promise.resolve(found).then(complete, error => {
-        console.warn("[PDF selection highlight] Context search unavailable:", error);
-        complete(entries.map(entry => ({ entry, targets: [] })));
-      });
+      // A review group can lose its visible-page mapping for one frame after a
+      // replacement; fall back to the whole document instead of marking nothing.
+      if (!search.locations) Promise.resolve(found).then(locations => marked
+        && !locations.some(location => location.targets.length) ? review.locator.findLocations(pdf, entries, false) : locations)
+        .then(complete, error => {
+          console.warn("[PDF selection highlight] Context search unavailable:", error);
+          complete(entries.map(entry => ({ entry, targets: [] })));
+        });
     }
     const locations = locationSearch.locations;
     publishSources();
-    publishDifferences(null, null, locations?.flatMap(location => location.notice && !location.targets.length ? [location.notice] : []) || [], true);
+    publishDifferences(null, null, locations?.flatMap(location => location.notice && (location.notice.missing || !location.targets.length) ? [location.notice] : []) || [], true);
     const exact = locations?.flatMap(location => location.targets) || [];
     const queries = locations?.flatMap(location => location.targets.length ? [] : location.queries || [location.entry.text]) || [];
     if (!positioned && exact.length) {
@@ -809,12 +698,10 @@
             left: horizontal ? Math.min((left - rect.left) / sx - 24, Math.max(0, (box.right - right) / sx)) : 0
           });
         }
-      } else if (!scrolled && (!visiblePages().includes(target.pageNumber)
-        || target.item && !view?.div?.querySelector(".textLayer")?.textContent)) {
+      } else if (!scrolled) {
         scrolled = true;
-        const item = target.item;
-        instance.scrollPageIntoView({ pageNumber: target.pageNumber,
-          destArray: item ? [null, { name: "XYZ" }, item.transform[4], item.transform[5] + item.height, null] : null });
+        // Let the text layer render before applying the bounded anchor scroll.
+        if (target.pageNumber !== instance.currentPageNumber) instance.scrollPageIntoView({ pageNumber: target.pageNumber });
       }
       if (!current()) return;
     }

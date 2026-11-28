@@ -1,569 +1,670 @@
-// PDF mapping, review candidates, provider actions and highlights.
 'use strict';
-const nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;
 // Source/PDF mapping and candidate generation.
-const pageTexts = new WeakMap();
-const fontPages = new WeakMap(), pageFontItems = new WeakMap();
-class PdfLocator {
-  documents = new WeakMap();
-  sourceIndexes = new WeakMap();
-  reviewAnchors = new WeakMap();
-  reviewLists = new WeakMap();
-  dismissed = null;
-  textEnabled = true;
-  fontStyles = ['italic', 'bold'];
-
-  constructor(options = {}, environment = {}) {
-    this.options = options;
-    this.environment = environment;
-    this.pdf = environment.getPdf?.() || {};
-    this.document = environment.document || window.document;
+const nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;
+const pages = new WeakMap(), fontKeys = ['italic', 'bold'], reviewIds = ['pdf-ocr', 'pdf-font', 'pdf-bold'];
+const wordBefore = /(?<=([\p{L}\p{M}\p{N}_'’-]+))/uy, wordAfter = /^[\p{L}\p{M}\p{N}_'’-]+/u;
+function sourceDecorations(index, items = [], fonts = true, text = true, hover, documentModel, highlighted = true) {
+  return items.flatMap(item => {
+    if (!(item.font ? fonts : text)) return [];
+    const font = !item.comparison, html = item.comparison?.html.trim();
+    const start = !font && !html && /^\s/u.test(item.comparison.pdf) ? item.sourceEnd : item.sourceStart;
+    const edits = !font && !item.selection && start === item.sourceStart && (html || item.comparison.pdf.trim()) && item.options?.[0]?.edits;
+    const segments = edits?.length ? edits : index.sourceSegments(start, item.sourceEnd, font);
+    const collapsed = !font && segments.every(segment => segment.start === segment.end);
+    const options = { description: font ? 'PDF font difference' : 'PDF OCR text difference', stickiness: 1, hoverMessage: hover?.(item),
+      inlineClassName: !highlighted ? '' : collapsed ? undefined : font ? 'mew-font-diff-text' : 'mew-ocr-diff-text' };
+    if (collapsed) options.showIfCollapsed = true;
+    if (!highlighted || collapsed) options.before = highlighted
+      ? { content: '\u200b', inlineClassName: 'mew-ocr-diff-insert', inlineClassNameAffectsLetterSpacing: true } : undefined;
+    return segments.map(({ start, end }) => ({ range: documentModel.rangeAt(start, end), options, reviewItem: item }));
+  }).sort((a, b) => size(a.range) - size(b.range));
+  function size({ startLineNumber, startColumn, endLineNumber, endColumn }) {
+    return documentModel.model.getOffsetAt({ lineNumber: endLineNumber, column: endColumn })
+      - documentModel.model.getOffsetAt({ lineNumber: startLineNumber, column: startColumn });
   }
-
-  textItemBaseline(item) {
-    const [a, b, , , x, y] = item.transform; // Compare baselines at the same horizontal origin on tilted scans.
-    return y - (a ? x * b / a : 0);
-  }
-
-  fontStyle(font, fallback = '', css = {}) {
-    const name = font?.name || fallback;
-    // Tesseract placeholder flags do not describe the recognized text.
-    if (/glyphlessfont/i.test(name)) return { name, italic: null, bold: null,
-      reason: 'GlyphLessFont 占位字体未保留 OCR 粗斜体信息' };
-    const italic = /italic|oblique/i.test(css.fontStyle || '')
-      || (typeof font?.italic === 'boolean' ? font.italic : /italic|oblique|kursiv/i.test(name) ? true : null);
-    const bold = /bold/i.test(css.fontWeight || '') || Number(css.fontWeight) >= 600 || font?.black === true
-      || (typeof font?.bold === 'boolean' ? font.bold : /bold|black|heavy|demi|semibold|fett/i.test(name) ? true : null);
-    return { name, italic, bold };
-  }
-
-  textItemFont(fonts, item) {
-    return fonts?.get(JSON.stringify([item.fontName, item.str, item.transform, item.width])) || fonts?.get(item.fontName);
-  }
-
-  sourceHover(item, model, command) {
-    const escape = text => JSON.stringify(text.trim() ? text : '').replace(/[\\`*_{}\[\]()#+.!<>|~-]/g, '\\$&');
-    const request = { model: model.uri?.toString(), version: model.getVersionId?.(), id: item.id };
-    const pdf = command ? `[PDF:](command:${command}?${encodeURIComponent(JSON.stringify([request]))})` : 'PDF:';
-    const htmlText = item.font ? this.fontSummary(item.formats, 'htmlFont') : escape(item.comparison.html);
-    const pdfText = item.font ? this.fontSummary(item.formats, 'font') : escape(item.comparison.pdf);
-    const save = command && !item.missing ? `\n\n[替换&保存](command:${command}?${encodeURIComponent(JSON.stringify([{ ...request, save: true }]))})` : '';
-    return { value: (item.missing ? `${pdf} PDF OCR 缺少相关文字。` : `HTML: ${htmlText}\n\n${pdf} ${pdfText}`) + save,
-      isTrusted: command ? { enabledCommands: [command] } : false };
-  }
-
-  fontSummary(runs, field) {
-    const states = [['italic', '斜体', new Set()], ['bold', '粗体', new Set()]], reasons = new Set();
-    for (const value of runs) for (const [key, label, values] of states) {
-      const run = value[field || 'font'];
-      if (field) { values.add(run[key]); if (run.reason) reasons.add(run.reason); }
+}
+function sourceHover(item, model, command) {
+  const request = { model: model.uri?.toString(), version: model.getVersionId?.(), id: item.id };
+  const link = (label, data) => `[${label}](command:${command}?${encodeURIComponent(JSON.stringify([data]))})`;
+  const text = side => {
+    if (item.font) return fontSummary(item.formats, side === 'html' ? 'htmlFont' : 'font');
+    const value = item.comparison[side];
+    return JSON.stringify(value.trim() ? value : '').replace(/[\\`*_{}\[\]()#+.!<>|~-]/g, '\\$&');
+  };
+  const pdf = command ? link('PDF:', request) : 'PDF:';
+  const save = command && !item.missing ? `\n\n${link('替换&保存', { ...request, save: true })}` : '';
+  return { value: (item.missing ? `${pdf} PDF OCR 缺少相关文字。` : `HTML: ${text('html')}\n\n${pdf} ${text('pdf')}`) + save,
+    isTrusted: command ? { enabledCommands: [command] } : false };
+}
+function fontSummary(runs, field) {
+  const states = [['italic', '斜体', new Set()], ['bold', '粗体', new Set()]], reasons = new Set();
+  for (const value of runs) {
+    const run = value[field || 'font'];
+    if (field && run.reason) reasons.add(run.reason);
+    for (const [key, label, values] of states) {
+      if (field) values.add(run[key]);
       else if (typeof run[key] === 'boolean' && run[key] !== value.htmlFont[key])
         values.add(`${label}不一致（HTML ${value.htmlFont[key] ? '是' : '否'} / PDF ${run[key] ? '是' : '否'}${key === 'bold' && run.scanBoldRatio ? '，扫描估计' : ''}）`);
     }
-    return states.map(([, label, values]) => field ? `${label}：${!values.size || values.has(null) ? '未知' : values.size > 1 ? '混合' : values.has(true) ? '是' : '否'}` : [...values].join('；')).filter(Boolean).join('；')
-      + (reasons.size ? `（${[...reasons].join('；')}）` : '');
   }
+  return states.map(([, label, values]) => field ? `${label}：${!values.size || values.has(null) ? '未知' : values.size > 1 ? '混合' : values.has(true) ? '是' : '否'}` : [...values].join('；')).filter(Boolean).join('；')
+    + (reasons.size ? `（${[...reasons].join('；')}）` : '');
+}
+function comparisonRows(value, compact = true, missing = value?.missing, full = value?.selection === true) {
+  if (typeof value?.html !== 'string' || typeof value?.pdf !== 'string') return [];
+  const change = full ? 'changed' : 'inconsistent', key = 1 + 2 * !!missing + 4 * !!full;
+  const diff = window.PdfSelectionDiff.comparisonIndex(value);
+  // Expanded rows carry live source indices and offsets; only compact rows are reusable.
+  const rows = compact && (diff.rows ||= []);
+  if (rows?.[key]) return rows[key];
+  let parts = diff.parts;
+  const first = compact ? parts.findIndex(part => part[change]) : -1;
+  if (first >= 0) {
+    const last = parts.findLastIndex(part => part[change]);
+    const { start } = parts[first], { end } = parts[last];
+    parts = parts.slice(first, last + 1);
+    const context = text => ({ html: text, pdf: text, changed: false });
+    if (start) parts.unshift(context((start > 45 ? '…' : '') + value.html.slice(Math.max(0, start - 45), start)));
+    if (end < value.html.length) parts.push(context(value.html.slice(end, end + 45) + (value.html.length - end > 45 ? '…' : '')));
+  }
+  const sides = missing && !value.pdf.trim() ? ['html'] : ['html', 'pdf'], source = !compact && value.source;
+  const result = sides.map(side => {
+    const other = side === 'html' ? 'pdf' : 'html';
+    return { label: side.toUpperCase(), parts: parts.map(part => ({
+      ...part, changed: !!part[change] && !missing,
+      text: part[change] && !part[side].trim() && part[other].trim() ? '' : part[side],
+      source: source ? { index: source.index, start: source.start + part.start, end: source.start + part.end } : undefined
+    })) };
+  });
+  return rows ? rows[key] = result : result;
+}
+function pdfFontStyle(font, fallback = '', css = {}) {
+  const name = font?.name || fallback;
+  // Tesseract placeholder flags do not describe the recognized text.
+  if (/glyphlessfont/i.test(name)) return { name, italic: null, bold: null,
+    reason: 'GlyphLessFont 占位字体未保留 OCR 粗斜体信息' };
+  const italic = /italic|oblique/i.test(css.fontStyle || '')
+    || (typeof font?.italic === 'boolean' ? font.italic : /italic|oblique|kursiv/i.test(name) ? true : null);
+  const bold = /bold/i.test(css.fontWeight || '') || Number(css.fontWeight) >= 600 || font?.black === true
+    || (typeof font?.bold === 'boolean' ? font.bold : /bold|black|heavy|demi|semibold|fett/i.test(name) ? true : null);
+  return { name, italic, bold };
+}
+function pdfTextBaseline(item) {
+  const [a, b, , , x, y] = item.transform; // Compare baselines at the same horizontal origin on tilted scans.
+  return y - (a ? x * b / a : 0);
+}
+function pageData(page) { return pages.get(page) || pages.set(page, {}).get(page); }
+// A passage ends where text crosses its gutter. A wider gap can also separate short passages.
+function columnPassages(items) {
+  const rows = items.filter(row => row.text && row.height).sort((a, b) => b.y - a.y);
+  const gutters = new Set(rows.map(({ x, height }) => Math.floor(x - height * .5)));
+  rows.push({ x: NaN, y: -Infinity, end: NaN, height: 1 });
+  let gutter, score = 0;
+  const countLines = values => new Set(values.map(({ y }) => Math.round(y / 3))).size;
+  const beside = (side, other) => countLines(side.filter(({ y, height }) =>
+    y <= other[0].y + height * 2 && y >= other.at(-1).y - height * 2));
+  for (const x of gutters) {
+    let left = [], right = [], top = Infinity;
+    for (const row of rows) {
+      const margin = row.height * .35;
+      const side = row.end <= x + margin && row.x < x ? left : row.x >= x - margin && row.end > x ? right : null;
+      if (side) { side.push(row); continue; }
+      const count = left.length > score && right.length > score && left.some(line => line.wide) && right.some(line => line.wide)
+        ? Math.min(beside(left, right), beside(right, left)) : 0;
+      if (count > score) {
+        const height = Math.max(left[0].height, right[0].height);
+        const starts = countLines(right.filter(line => line.x < x + height * 1.25));
+        const tall = count >= 6 && starts >= 3;
+        const gap = tall ? 0 : right.reduce((edge, line) => Math.min(edge, line.x), Infinity)
+          - left.reduce((edge, line) => Math.max(edge, line.end), -Infinity);
+        const aligned = gap < height * 2.5 ? 0 : countLines(left.filter(a => a.word
+          && right.some(b => b.word && Math.abs(a.y - b.y) <= height * .5)));
+        if (tall || aligned >= 2 && starts >= 2 || aligned === 1 && gap >= height * 4
+          && Math.max(left[0].y, right[0].y) - Math.min(left.at(-1).y, right.at(-1).y) <= height * .5) {
+          gutter = { x, top, bottom: row.y };
+          score = count;
+        }
+      }
+      left = []; right = []; top = row.y;
+    }
+  }
+  if (!gutter) return [items];
+  const passages = [[], [], [], []];
+  for (const row of items)
+    passages[row.y >= gutter.top ? 0 : row.y <= gutter.bottom ? 3 : row.x < gutter.x ? 1 : 2].push(row);
+  return passages[1].length && passages[2].length ? passages.flatMap(part => part.length ? columnPassages(part) : []) : [items];
+}
+function readPageText(page) {
+  const data = pageData(page);
+  return data.text ||= Promise.resolve().then(() => page.getTextContent()).then(content => {
+    data.items = content.items.filter(item => item.str?.length);
+    const items = data.items.map(item => {
+      const { height, width, str, transform: [, , , , x] } = item;
+      return { item, height, x, end: x + width, y: pdfTextBaseline(item),
+        text: str.trim(), wide: width >= height * 4, word: /\p{L}{2}/u.test(str) };
+    });
+    const sorted = [...items].sort((a, b) => Math.round((b.y - a.y) / Math.max(a.height, b.height)) || a.x - b.x);
+    const misaligned = sorted.some((row, i) => i && row.x < sorted[i - 1].x
+      && Math.abs(row.y - sorted[i - 1].y) <= Math.max(row.height, sorted[i - 1].height) * .75);
+    const rows = misaligned ? items : sorted;
+    data.columnText = () => {
+      const passages = columnPassages(rows);
+      return passages.length > 1 ? assemble(passages) : null;
+    };
+    return assemble([rows]);
 
+    function assemble(passages) {
+      let raw = '', previous, line;
+      const parts = [], breaks = [];
+      for (const passage of passages) for (const [i, row] of passage.entries()) {
+        if (!i && parts.length) {
+          if (!raw.endsWith('\n')) raw += '\n';
+          breaks.push(raw.length);
+          previous = line = undefined;
+        }
+        const { item, y, height: size } = row;
+        if (previous && !raw.endsWith('\n')) {
+          const height = Math.max(size, previous.height);
+          if (Math.abs(y - previous.y) > height * (misaligned ? .75 : .5)) raw += '\n';
+          else if (row.x - previous.x - previous.item.width > height * .08) raw += ' ';
+        }
+        if (size && row.word) {
+          const gap = line && y - line.y, height = Math.max(line?.height ?? 0, size);
+          const start = gap < -height * 1.8 ? raw.lastIndexOf('\n') + 1 : 0;
+          if (start > (breaks.at(-1) ?? 0)) breaks.push(start);
+          if (!line || Math.abs(gap) > height * .6 || size > line.height) line = row;
+        }
+        parts.push({ start: raw.length, end: raw.length + item.str.length, item });
+        raw += item.str + (item.hasEOL ? '\n' : '');
+        previous = row;
+      }
+      return { ...content, raw, parts, breaks, horizontal: passages.length > 1 };
+    }
+  }).catch(error => { delete data.text; throw error; });
+}
+function readPageFonts(page) {
+  const data = pageData(page);
+  return data.fonts ||= readPageText(page).then(async ({ parts }) => {
+    const ops = window.pdfjsLib?.OPS || { save: 10, restore: 11, setFont: 37, setTextRenderingMode: 38,
+      showText: 44, showSpacedText: 45, nextLineShowText: 46, nextLineSetSpacingShowText: 47 };
+    const textOps = new Set([ops.showText, ops.showSpacedText, ops.nextLineShowText, ops.nextLineSetSpacingShowText]);
+    const invisibleFonts = new Set(), stack = [];
+    let fontId = null, mode = 0, failed = false;
+    try {
+      const list = await page.getOperatorList?.();
+      for (const [i, fn] of (list?.fnArray || []).entries()) {
+        if (fn === ops.save) stack.push([fontId, mode]);
+        else if (fn === ops.restore && stack.length) [fontId, mode] = stack.pop();
+        else if (fn === ops.setFont) fontId = list.argsArray[i][0];
+        else if (fn === ops.setTextRenderingMode) mode = list.argsArray[i][0];
+        else if ((mode & 3) === 3 && textOps.has(fn)) invisibleFonts.add(fontId);
+      }
+    } catch { failed = true; }
+    const fonts = new Map(), textFonts = [];
+    let letters = 0, boldLetters = 0, italic = true;
+    for (const [id, runs] of Map.groupBy(parts, part => part.item.fontName)) {
+      const style = pdfFontStyle(id && page.commonObjs?.has(id) ? page.commonObjs.get(id) : null, id || '');
+      if (failed) Object.assign(style, { bold: null, italic: null, reason: '字体读取失败' });
+      // Invisible OCR retains declarations, not scan-derived style evidence.
+      else if (invisibleFonts.has(id)) Object.assign(style,
+        { declaredBold: style.bold, declaredItalic: style.italic, reason: style.reason || 'OCR 字体' });
+      fonts.set(id, style);
+      const count = runs.reduce((sum, { item }) => sum + item.str.replace(/\s/g, '').length, 0);
+      if (!count) continue;
+      letters += count;
+      if (style.bold === true) boldLetters += count;
+      italic &&= style.italic === true;
+      textFonts.push(style);
+    }
+    const reasons = { bold: boldLetters / letters >= .8 && (boldLetters < letters ? '大部分文字声明为粗体' : '均为粗体'),
+      italic: italic && '均为斜体' };
+    for (const font of textFonts) for (const key of ['bold', 'italic']) {
+      if (!reasons[key] || font[key] !== true) continue;
+      if (key === 'bold') font.declaredBold = true;
+      font[key] = null;
+      font.reason = font.reason ? `${font.reason}：${reasons[key]}` : reasons[key];
+    }
+    return fonts;
+  }).catch(error => { delete data.fonts; throw error; });
+}
+function layerFonts(view, layer, refresh) {
+  const page = view?.pdfPage, cached = page && pageData(page);
+  if (page?.getTextContent && !cached.layer) {
+    cached.layer = {};
+    readPageText(page).then(async text => {
+      Object.assign(cached.layer, { fonts: await readPageFonts(page), text });
+      refresh();
+    }).catch(() => { delete cached.layer; });
+  }
+  const data = cached?.layer, items = data?.text ? cached.items : [];
+  const spans = Array.from(view?._textHighlighter?.textDivs || layer.querySelectorAll('span[role="presentation"]'))
+    .filter(span => span.textContent);
+  const names = spans.length === items.length && spans.every((span, i) => span.textContent === items[i].str)
+    ? new Map(spans.map((span, i) => [span, items[i]])) : new Map();
+  return Object.assign(element => data?.fonts?.get(names.get(element)?.fontName), { items: names, text: data?.text });
+}
+
+class PdfLocator {
+  documents = new WeakMap();
+  comparisons = new WeakMap();
+  reviewLists = new WeakMap();
+  textEnabled = true;
+  fontStyles = [...fontKeys];
+  constructor(options = {}, environment = {}) {
+    Object.assign(this, { environment, options, pdf: environment.getPdf?.() || {}, document: environment.document || window.document });
+  }
+  get model() { return this.editorDocument?.model; }
+  overlapsDifference({ sourceStart, sourceEnd }, start, end) {
+    return sourceStart === sourceEnd ? sourceStart >= start && sourceStart <= end : sourceStart < end && sourceEnd > start;
+  }
   prepareReview(context = {}) {
     if (selection()?.selectionEnabled === false) return null;
-    if (context.type === 'replacement-review-closed') {
-      const { id, editor, model } = context.detail;
-      if (['pdf-ocr', 'pdf-font', 'pdf-bold'].includes(id)) this.dismissed = {
-        editor, model, version: model.getVersionId?.(), range: editor.getSelection()?.toString(), interaction: selection()?.interactionId
-      };
-      return;
-    }
-    if (context.type === 'pdf-selection-difference') {
-      const data = context.detail, editor = data.editor, model = editor?.getModel(), readerHost = listeningWindow?.ReplacementReview;
-      const destination = data.side === 'pdf' || ['pdf-ocr', 'pdf-font', 'pdf-bold'].some(id => readerHost?.isOpenFor(id, editor)) ? readerHost
-        : editor?.getDomNode()?.ownerDocument.defaultView.ReplacementReview || readerHost;
-      if (destination !== host || this.dismissed?.editor === editor && this.dismissed.model === model && this.dismissed.version === model?.getVersionId?.()
-        && this.dismissed.range === editor?.getSelection()?.toString() && this.dismissed.interaction === data.interactionId) return;
-      this.reviewRequest = data;
-      const prepared = this.reviewItems(), request = this.reviewRequest;
-      delete this.reviewRequest;
-      const item = request?.candidateId ? prepared.items.find(item => item.id === request.candidateId)
-        : request?.kind === 'font' ? prepared.focus : prepared.selection;
-      if (!request || request.notice.source && model && !item) return;
-      if (item) request.focusId = item.id;
-      this.dismissed = null;
-      if (nativeEditor && data.side === 'html')
-        return item && host.showHover(review, { editor, model }, item, prepared.items, request.notice.source);
-      if (!request.notice.source || !model) return host.showNotice({
-        title: 'PDF 文字差异', message: '文字不一致', comparison: this.comparisonRows(request.notice, false), anchor: data.anchor,
-        layout: presentation({ editor, request })
-      });
-      return host.openForSelection(this.textEnabled ? 'pdf-ocr' : activeFontStyles().includes('italic') ? 'pdf-font' : 'pdf-bold', editor, request.focusId, request);
-    }
     const pdf = viewer()?.pdfDocument, editor = selection()?.editor, model = editor?.getModel();
-    if (!pdf || !model || context.signal?.aborted || context.pdf && context.pdf !== pdf ||
-    context.editor && context.editor !== editor || context.model && context.model !== model || (context.version !== undefined ? context.version !== model.getVersionId() : context.source !== undefined && context.source !== model.getValue()))
-      return null;
-    Object.assign(context, { pdf, editor, model });
-    const request = context.request, { source, target } = request?.notice || {};
-    const selected = request?.pdf === pdf && context.source !== undefined && source?.index.source === context.source && source.index;
-    this.editorSourceIndex(model, selected
-      ? [...new Set([target?.index, ...(request.targets || [])].filter(Boolean))]
-      : model === this.model && pdf === this.pdf ? this.index?.targets : undefined, selected || undefined);
-    // A selection can confirm an exact text mapping before background preparation.
-    if (selected && target && window.PdfSelectionDiff.normalized(this.index.raw.slice(source.start, source.end)).text
-      === window.PdfSelectionDiff.normalized(target.index.raw.slice(target.start, target.end)).text)
-      this.index.rememberConnection(source.start, source.end, target.index, { start: target.start, end: target.end });
-    return this.index;
+    if (!pdf || !model || context.signal?.aborted || context.pdf && context.pdf !== pdf
+      || context.editor && context.editor !== editor || context.model && context.model !== model) return null;
+    if (context.version !== undefined ? context.version !== model.getVersionId()
+      : context.source !== undefined && context.source !== model.getValue()) return null;
+    Object.assign(context, { pdf, editor, model, documentModel: editor.document, snapshot: editor.document.snapshot });
+    return this.editorSourceIndex(context.documentModel);
   }
-  reviewItems(context = this.reviewRequest || {}) {
-    if ((readerWindow()?.PdfSelection || window.PdfSelection)?.selectionEnabled === false) return { items: [] };
-    const fontStyles = activeFontStyles();
-    if (context.notices) {
-      this.reviewRequest = null;
-      const { notices, candidateId, kind, editor, model, pdf } = context;
-      if (pdf !== viewer()?.pdfDocument || model && model !== editor?.getModel()
-        || !this.textEnabled && !fontStyles.length) return { items: [] };
-      const changed = candidateId && kind !== 'font' ? notices[0] : notices.find(value =>
-        typeof value.html === 'string' && typeof value.pdf === 'string'
-        && (!value.source || value.source.index.raw.slice(value.source.start, value.source.end) === value.html)
-        && this.comparisonParts(value).some(part => part.changed));
-      const notice = changed || notices.find(value => value.source) || notices[0];
-      if (!notice || changed && !this.textEnabled || !changed && (!notice.source || !editor?.getModel())) return { items: [] };
-      this.reviewRequest = { ...context, notice, kind: changed ? kind : 'font' };
-      if (!notice.source || !editor?.getModel()) return { items: [] };
-      context = { ...context, source: notice.source.index.source, version: notice.source.index.version, request: this.reviewRequest };
+  reviewItems(context = {}) {
+    const { source, priority } = context;
+    if (source === undefined ? selection()?.selectionEnabled === false : !this.prepareReview(context)) return { items: [] };
+    if (source === undefined) this.editorSourceIndex(context.editor?.document);
+    const { index, pdf, currentReview: review } = this, previous = review?.index;
+    if (!context.onProgress || !priority || previous === index || previous?.prepared?.pdf !== pdf || !previous?.fontsCurrent)
+      return this.completeReview(context);
+    const { changedRange, lowerBound } = window.PdfSelectionDiff, items = [];
+    const raw = index.change?.before === previous.raw ? index.change : changedRange(previous.raw, index.raw);
+    const { oldEnd, newEnd } = changedRange(previous.source, index.source);
+    const delta = raw.newEnd - raw.oldEnd, sourceDelta = newEnd - oldEnd, suffix = previous.raw !== index.raw ? raw.oldEnd : 0;
+    const from = Math.max(suffix, lowerBound(previous.ends, priority.offset - sourceDelta + 1));
+    for (let at = lowerBound(review.items, from, item => item.reviewStart ?? item.sourceStart);
+      at < review.items.length && items.length < 5; at++) {
+      const item = review.items[at], { sourceStart: start, sourceEnd: end, reviewStart } = item;
+      // Ordinary text edits are in source order, and a font option has at most one edit.
+      const { range, edits, ...option } = item.options[0];
+      if (start < suffix || previous.starts[start] < oldEnd || edits[0]?.start < oldEnd
+        || start === end && start === raw.oldEnd && delta > 0) continue;
+      items.push({ ...item, id: undefined, sourceStart: start + delta, sourceEnd: end + delta,
+        reviewStart: reviewStart === undefined ? undefined : reviewStart + delta,
+        pdfSource: undefined, range: undefined, previewDecorations: undefined,
+        options: [{ ...option, edits: edits.map(edit => ({ ...edit, start: edit.start + sourceDelta, end: edit.end + sourceDelta })) }] });
     }
-    if (context.source !== undefined) { if (!this.prepareReview(context)) return { items: [] }; }
-    else if (context.model || !this.index)
-      this.editorSourceIndex(context.model, context.model && context.model !== this.model ? undefined : this.index?.targets);
-    const { request, model, pdf } = context;
-    const cached = this.review, fontKey = fontStyles.join(','), { changedRange, lowerBound } = window.PdfSelectionDiff;
-    const reusable = cached?.model === this.model && cached.enabled === this.textEnabled && cached.fontKey === fontKey;
-    const previous = cached?.index, prepared = previous?.preparation;
-    let priority = [];
-    if (context.onProgress && context.priority && reusable && previous !== this.index && prepared?.pdf === this.pdf
-      && prepared.pages.every((page, i) => [page.parts, page.pages, page.fontVersion].every((value, j) => value === prepared.fontVersions[1 + i * 3 + j]))) {
-      const raw = changedRange(previous.raw, this.index.raw), source = changedRange(previous.source, this.index.source);
-      const delta = raw.newEnd - raw.oldEnd, sourceDelta = source.newEnd - source.oldEnd, suffix = previous.raw !== this.index.raw ? raw.oldEnd : 0;
-      for (let at = lowerBound(cached.items, Math.max(suffix, lowerBound(previous.ends, context.priority.offset - sourceDelta + 1)),
-        item => item.reviewStart ?? item.sourceStart); at < cached.items.length; at++) {
-        const item = cached.items[at], { range, ...option } = item.options[0];
-        if (priority.length === 5 || item.selection) break;
-        if (item.sourceStart < suffix || previous.starts[item.sourceStart] < source.oldEnd
-          || item.sourceStart === item.sourceEnd && item.sourceStart === raw.oldEnd && raw.newEnd > raw.oldEnd
-          || option.edits.some(edit => edit.start < source.oldEnd)) continue;
-        priority.push({ ...item, id: `${item.font ? 'font:' : ''}${item.sourceStart + delta}:${item.sourceEnd + delta}`,
-          sourceStart: item.sourceStart + delta, sourceEnd: item.sourceEnd + delta,
-          reviewStart: item.reviewStart === undefined ? undefined : item.reviewStart + delta, range: undefined, previewDecorations: undefined,
-          options: [{ ...option, edits: option.edits.map(edit => ({ ...edit, start: edit.start + sourceDelta, end: edit.end + sourceDelta })) }] });
+    if (!items.length) return this.completeReview(context);
+    const partial = this.cacheReview({ index, items, partial: true });
+    return Promise.resolve(context.onProgress(partial)).then(accepted => accepted !== false && this.prepareReview(context)
+      ? this.completeReview(context) : { items: [] });
+  }
+  get currentReview() {
+    const { review } = this;
+    if (review && review.model === this.model && review.enabled === this.textEnabled
+      && review.fontKey === this.fontStyles.join(',')) return review;
+  }
+  completeReview(context = {}, notice = context.request?.candidateId ? null : context.request?.notice) {
+    const { index, model } = this, { source } = context, span = notice?.source;
+    if (source !== undefined && span?.index !== index) {
+      const version = context.version ?? model.getVersionId?.(), pages = this.environment.getSourcePages?.();
+      const prepared = this.fontStyles.length ? this.indexFonts(this.pdf, index, context.signal, pages) : this.indexDocument(this.pdf, pages);
+      return prepared.then(full => full && source === model.getValue() && this.prepareReview({ ...context, source: undefined, version }) && this.index === index
+        ? this.completeReview({}, notice) : { items: [] });
+    }
+    const shared = index.getDifferences(), review = this.currentReview;
+    const data = this.review = review?.shared === shared ? review : this.cacheReview(
+      { model, enabled: this.textEnabled, fontKey: this.fontStyles.join(','), shared, partial: false }, { text: this.textEnabled });
+    const selected = this.reviewLists.get(notice);
+    if (selected?.items === data.items && selected.index === index) return selected;
+    if (!this.textEnabled || span?.index !== index || index.raw.slice(span.start, span.end) !== notice.html) return data;
+    const { html, missing } = notice, { lowerBound, comparisonIndex } = window.PdfSelectionDiff;
+    const changes = missing ? [] : comparisonIndex(notice).parts.filter(part => part.changed);
+    if (!missing && !changes.length) return data;
+    let first, last;
+    for (const [at, item] of data.items.entries()) {
+      if ((item.reviewStart ?? item.sourceStart) > span.end) break;
+      if (item.font || !this.overlapsDifference(item, span.start, span.end)) continue;
+      if (item.missing && !missing) return data;
+      first ??= at;
+      last = at;
+    }
+    const position = first ?? lowerBound(data.items, span.start, item => item.sourceStart);
+    const selectedItem = { sourceStart: span.start, sourceEnd: span.start + html.length, selection: true,
+      queueRange: [position, last ?? position], comparison: notice, missing };
+    const selectedItems = [selectedItem], { items } = shared, firstChange = changes[0];
+    const group = first === last && [...html].length === 1 && this.reviewLists.get(data.items[first]);
+    if (firstChange && last !== undefined) for (const anchor of group?.items ?? items) {
+      if (anchor.missing) continue;
+      const text = anchor.comparison.html, needle = firstChange.html;
+      for (let offset = text.indexOf(needle); offset >= 0; offset = needle ? text.indexOf(needle, offset + 1) : -1) {
+        const start = anchor.sourceStart + offset - firstChange.start, end = start + html.length;
+        if (start < 0 || start === span.start || !index.raw.startsWith(html, start)) continue;
+        let matched = 0;
+        for (let at = lowerBound(items, start, item => item.sourceEnd); matched >= 0 && items[at]?.sourceStart <= end; at++) {
+          const item = items[at];
+          if (!this.overlapsDifference(item, start, end)) continue;
+          if (item.missing) {
+            matched = -1;
+            break;
+          }
+          const key = item.comparison.selection === true ? 'changed' : 'inconsistent';
+          for (const part of comparisonIndex(item.comparison).parts) {
+            if (!part[key]) continue;
+            const from = item.sourceStart + part.start - start, width = part.html.length;
+            const left = Math.max(0, -from), right = Math.min(html.length - from, width);
+            if (left > right) continue;
+            let pdf = part.pdf;
+            if (left || right < width) pdf = width === pdf.length ? pdf.slice(left, right) : null;
+            const expected = changes[matched++];
+            if (expected?.start !== from + left || expected.end !== from + right
+              || expected.pdf !== pdf || expected.html !== part.html.slice(left, right)) {
+              matched = -1;
+              break;
+            }
+          }
+        }
+        if (matched === changes.length) selectedItems.push({ ...selectedItem, queueRange: undefined, sourceStart: start, sourceEnd: end,
+          comparison: { ...notice, source: { index, start, end } } });
       }
     }
-    if (!priority?.length) priority = null;
-    if (!priority && context.source !== undefined && !(request?.pdf === pdf && request.notice?.source?.index === this.index)) {
-      const source = context.source, version = context.version ?? model.getVersionId?.(), pages = (readerWindow() || window).ReaderUI?.getPdfSourcePages?.();
-      return (fontStyles.length ? this.indexFonts(pdf, this.index, context.signal, pages) : this.indexDocument(pdf, pages)).then(full => {
-        if (!full || source !== model.getValue() || !this.prepareReview({ ...context, source: undefined, version })) return { items: [] };
-        this.editorSourceIndex(model, [...new Set([full, ...(this.environment.getTargets?.() || [])])]);
-        return this.reviewItems({ request });
-      });
+    this.cacheReview({ items: selectedItems.sort((a, b) => a.sourceStart - b.sourceStart) }, { selected: true });
+    return this.reviewLists.set(notice, { ...data, selection: selectedItem }).get(notice);
+  }
+  pattern(value, index = this.index) {
+    // Unknown or foreign source context may only match the candidate itself.
+    if (value.missing || !index || !Number.isInteger(value.sourceStart) || !Number.isInteger(value.sourceEnd)
+      || value.sourceStart < 0 || value.sourceEnd < value.sourceStart || value.sourceEnd > index.raw.length
+      || value.pdfSource && value.pdfSource.index !== index) return value;
+    wordBefore.lastIndex = value.sourceStart;
+    const prefix = wordBefore.exec(index.raw.slice(0, value.sourceStart))?.[1] || '';
+    const suffix = wordAfter.exec(index.raw.slice(value.sourceEnd))?.[0] || '';
+    const before = value.sourceStart - prefix.length, after = value.sourceEnd + suffix.length;
+    if (!value.font && value.options?.[0]) {
+      const start = index.starts[before] ?? index.source.length;
+      value.options[0].range = { start, end: after > before ? index.ends[after - 1] : start };
     }
-    const notice = !request?.candidateId && request?.notice;
-    const shared = priority ? cached.shared : this.index.differences;
-    if (!priority && reusable && cached.shared === shared && cached.notice === notice) return cached;
-    const source = this.textEnabled && notice?.source, selected = source && (notice.missing ? [] : this.index.reviewCandidates(notice));
-    const selection = source && (notice.missing || selected.length && !shared.items.some(item => item.missing
-      && item.sourceStart < source.end && item.sourceEnd > source.start)) && {
-      id: `${source.start}:${source.end}`, sourceStart: source.start, sourceEnd: source.end,
-      selection: true, comparison: notice, ...(notice.missing ? { missing: true } : {}),
-      options: [{ id: 'pdf', label: '替换', edits: selected.flatMap(item => item.options[0].edits) }]
-    };
-    let items = priority || (this.textEnabled ? shared.items : shared.items.filter(item => item.font));
-    if (selection) {
-      const text = items.filter(item => !item.font);
-      const selections = [selection], covered = new Set();
-      const changes = selection.missing ? [] : this.comparisonParts(notice).filter(part => part.changed);
-      const [change] = changes;
-      // Anchor the selected context to confirmed faults in the existing queue.
-      for (const anchor of change && (notice.html.length > change.html.length
-        || /^\s$/u.test(this.index.raw[source.start - 1] || '') && /^\s$/u.test(this.index.raw[source.end] || '')) ? text : []) {
-        if (anchor.missing || anchor.comparison.html !== change.html || anchor.comparison.pdf !== change.pdf) continue;
-        const start = anchor.sourceStart - change.start, end = start + notice.html.length;
-        if (start === selection.sourceStart || start < 0 || this.index.raw.slice(start, end) !== notice.html) continue;
-        const faults = text.slice(lowerBound(text, start, item => item.sourceEnd), lowerBound(text, end + 1, item => item.sourceStart))
-          .filter(item => !(item.sourceEnd <= start && item.sourceStart < start || item.sourceStart >= end && item.sourceEnd > end));
-        if (faults.length !== changes.length || faults.some((item, at) => item.missing
-          || item.sourceStart !== start + changes[at].start || item.sourceEnd !== start + changes[at].end
-          || item.comparison.html !== changes[at].html || item.comparison.pdf !== changes[at].pdf)) continue;
-        selections.push({ ...selection, id: `${start}:${end}`, sourceStart: start, sourceEnd: end,
-          comparison: { html: notice.html, pdf: notice.pdf, source: { index: this.index, start, end } },
-          options: [{ id: 'pdf', label: '替换', edits: faults.flatMap(item => { covered.add(item); return item.options[0].edits; }) }] });
+    if ([...index.raw.slice(before, after)].length < 2 && [...(prefix + (value.comparison?.pdf ?? value.text ?? '') + suffix)].length < 2) return value;
+    const change = value.font ? [value.text, ...fontKeys.flatMap(key => [value.htmlFont[key], value.font[key]])]
+      : [value.comparison?.html, value.comparison?.pdf];
+    const contextual = value.selection && window.PdfSelectionDiff.comparisonIndex(value.comparison).parts.some(part => !part.changed && part.html.length);
+    return JSON.stringify([!!value.font, !!value.selection, change, ...(contextual ? [] : [prefix, suffix])]);
+  }
+  cacheReview(data, { fonts = data.shared ? this.fontStyles : false, edits: makeEdits = true, text = true,
+    targets, connections, selected = false } = {}) {
+    const index = data.index ??= data.shared?.index ?? this.index;
+    const { lowerBound, comparisonIndex } = window.PdfSelectionDiff;
+    const items = data.items || (!targets && !connections && data.shared?.items);
+    connections ??= targets ? index.targetConnections(targets) : data.shared?.connections ?? index.pairs;
+    const keys = fonts === true ? fontKeys : fonts || [], disabled = fontKeys.filter(key => !keys.includes(key));
+    const fontConnections = index.formats && keys.length && !data.partial && !selected ? connections : [];
+    const candidates = text ? items || index.candidates(targets, connections) : [];
+    const absent = fontConnections.length ? candidates.filter(item => item.missing).sort((a, b) => a.sourceStart - b.sourceStart) : [];
+    const byRange = new Map();
+    for (const connection of fontConnections) if (index.compare(connection))
+      for (const item of connection.fontItems) {
+        const sourceStart = connection.start + item.start, sourceEnd = connection.start + item.end;
+        const id = `font:${sourceStart}:${sourceEnd}`;
+        if (byRange.has(id)) continue;
+        const htmlFont = index.formats[sourceStart];
+        if (disabled.length && !keys.some(key => typeof item.font[key] === 'boolean' && item.font[key] !== htmlFont[key])) continue;
+        const font = { ...item.font };
+        for (const key of disabled) font[key] = null;
+        byRange.set(id, { sourceStart, sourceEnd, font, htmlFont });
       }
-      items = [...text.filter(item => !covered.has(item) && (item.missing && !selection.missing
-        || item.sourceEnd <= selection.sourceStart && item.sourceStart < selection.sourceStart
-        || item.sourceStart >= selection.sourceEnd && item.sourceEnd > selection.sourceEnd)),
-      ...selections].sort((a, b) => a.sourceStart - b.sourceStart);
+    // Merge adjacent format changes, or bridge punctuation with the same mismatch.
+    const formats = [];
+    let missingAt = 0, missingEnd = -Infinity, previous, nearby;
+    for (const item of [...byRange.values()].sort((a, b) => a.sourceStart - b.sourceStart || a.sourceEnd - b.sourceEnd)) {
+      while (absent[missingAt]?.sourceStart <= item.sourceStart) missingEnd = Math.max(missingEnd, absent[missingAt++].sourceEnd);
+      if (missingEnd > item.sourceStart || absent[missingAt]?.sourceStart < item.sourceEnd) continue;
+      const gap = previous && index.raw.slice(previous.sourceEnd, item.sourceStart);
+      const joins = previous && item.sourceStart >= previous.sourceEnd && !/[\r\n]/.test(gap)
+        && previous.htmlFont.tags === item.htmlFont.tags
+        && fontKeys.every(key => previous.font[key] === item.font[key] && previous.htmlFont[key] === item.htmlFont[key])
+        && (!gap.trim() || !(/\s/u.test(gap) && /[\p{L}\p{N}]/u.test(gap)) && fontKeys.some(key =>
+          typeof previous.font[key] === 'boolean'
+          && index.formats.slice(previous.sourceEnd, item.sourceStart).every((style, i) =>
+            /\s/u.test(gap[i]) || (style && style[key] !== previous.font[key]))));
+      if (joins) previous.sourceEnd = item.sourceEnd;
+      else {
+        formats.push(previous = item);
+        nearby = candidates[lowerBound(candidates, item.sourceStart, range => range.sourceEnd)];
+      }
+      (previous.formats ||= []).push({ font: item.font, htmlFont: item.htmlFont });
+      previous.reviewStart = nearby?.sourceStart <= previous.sourceEnd ? nearby.sourceStart : previous.sourceStart;
     }
-    const data = { index: this.index, model: this.model, shared, notice, enabled: this.textEnabled, fontKey,
-      items: priority ? items : this.index.formatDifferences(items, fontStyles), partial: !!priority,
-      selection, entries: [], edits: [], plans: [], groups: new Map() };
-    for (const value of data.items) {
-      if (value.font && notice?.source && value.sourceStart < notice.source.end && value.sourceEnd > notice.source.start) data.focus ||= value;
-      if (value.font || value.missing || value.selection) value.range ||= window.PdfSelectionDiff.rangeAt(this.model, value.sourceStart, value.sourceEnd, this.index);
-      value.pdfSource ||= this.sourceEntry(this.index, value.sourceStart, value.sourceEnd, true);
-      const key = priority ? value : pattern(value, this.index);
-      if (!value.missing) data.plans.push(value.font ? { ...value.options[0],
-        title: `替换格式：${value.text}（${this.fontSummary(value.formats)}）`,
-        range: { start: this.index.starts[value.sourceStart], end: this.index.ends[value.sourceEnd - 1] }
-      } : value.options[0]);
-      let group = data.groups.get(key);
-      if (!group) { group = { index: this.index, items: [], entries: [], edits: [] }; data.groups.set(key, group); this.reviewLists.set(group.items, group); }
-      data.groups.set(value, group);
-      group.items.push(value); group.entries.push(value.pdfSource); group.edits.push(...value.options[0].edits);
-      data.entries.push(value.pdfSource); data.edits.push(...value.options[0].edits);
+    const groups = new Map(), copy = data.shared && !data.partial;
+    data.items = candidates.concat(formats);
+    if (formats.length) data.items.sort((a, b) =>
+      (a.reviewStart ?? a.sourceStart) - (b.reviewStart ?? b.sourceStart) || Number(!!a.font) - Number(!!b.font));
+    data.entries = []; data.edits = []; data.plans = [];
+    for (const [at, item] of data.items.entries()) {
+      const value = copy ? data.items[at] = { ...item } : item;
+      value.id ||= `${value.font ? 'font:' : ''}${value.sourceStart}:${value.sourceEnd}`;
+      if (value.font) value.text = index.raw.slice(value.sourceStart, value.sourceEnd);
+      value.pdfSource ||= index.candidateEntry(value);
+      const splitGlyph = index.starts?.[value.sourceStart] < index.ends?.[value.sourceStart - 1]
+        || index.starts?.[value.sourceEnd] < index.ends?.[value.sourceEnd - 1];
+      const [option] = value.options ||= value.font
+        ? [{ id: 'format', edits: makeEdits ? index.fontEdits(value.sourceStart, value.sourceEnd, value.font) : [] }]
+        : [{ id: 'pdf', label: '替换', edits: !makeEdits || value.missing || !value.selection && splitGlyph ? []
+          : !value.selection ? index.textEdits(value.sourceStart, value.sourceEnd, value.comparison?.pdf)
+            : comparisonIndex(value.comparison).parts.flatMap(part => part.changed
+              ? index.textEdits(value.sourceStart + part.start, value.sourceStart + part.end, part.pdf) : []) }];
+      if (value.font && option) Object.assign(option, { title: `替换格式：${value.text}（${fontSummary(value.formats)}）`,
+        range: { start: index.starts[value.sourceStart], end: index.ends[value.sourceEnd - 1] } });
+      if (this.editorDocument && (value.font || value.missing || value.selection && value.comparison.html.trim()))
+        value.range ||= this.editorDocument.rangeAt(value.sourceStart, value.sourceEnd, true);
+      data.entries.push(value.pdfSource);
+      data.edits.push(...option.edits);
+      if (!value.missing) data.plans.push(option);
+      let group = data;
+      if (!selected) {
+        const key = data.partial ? value : this.pattern(value, index);
+        group = groups.get(key);
+        if (!group) {
+          groups.set(key, group = { index, items: [], entries: [], edits: [] });
+          this.reviewLists.set(group.items, group);
+        }
+        group.items.push(value); group.entries.push(value.pdfSource); group.edits.push(...option.edits);
+      }
+      this.reviewLists.set(value, group);
     }
     this.reviewLists.set(data.items, data);
-    if (!priority) return this.review = data;
-    return Promise.resolve(context.onProgress(data)).then(accepted => {
-      if (accepted === false || !this.prepareReview(context)) return { items: [] };
-      return this.reviewItems({ ...context, priority: undefined, onProgress: undefined });
-    });
+    return data;
   }
-
-  comparisonParts(value) {
-    if (value.comparisonDiff?.html !== value.html || value.comparisonDiff.pdf !== value.pdf) {
-      let offset = 0;
-      value.comparisonDiff = { html: value.html, pdf: value.pdf, rows: [], parts: (window.PdfSelectionDiff.textDiff(value.html, value.pdf, true)?.parts || [{ html: value.html, pdf: value.pdf, changed: false }]).map(part => ({ ...part,
-        start: offset, end: offset += part.html.length, changed: part.changed && window.PdfSelectionDiff.significantText(part.html) !== window.PdfSelectionDiff.significantText(part.pdf) })) };
-    }
-    return value.comparisonDiff.parts;
-  }
-  comparisonRows(value, compact = true, missing = value?.missing) {
-    if (typeof value?.html !== 'string' || typeof value?.pdf !== 'string') return [];
-    let parts = this.comparisonParts(value);
-    const rows = value.comparisonDiff.rows, key = Number(compact) + 2 * !!missing;
-    if (rows[key]) return rows[key];
-    if (compact) {
-      const first = parts.findIndex(part => part.changed), last = parts.findLastIndex(part => part.changed);
-      if (first >= 0) {
-        // Keep every changed run, including unchanged text between distant edits.
-        // Reuse the original character diff rather than computing it again on a crop.
-        const before = value.html.slice(0, parts[first].start);
-        const after = value.html.slice(parts[last].end);
-        const prefix = (before.length > 45 ? '…' : '') + before.slice(-45);
-        const suffix = after.slice(0, 45) + (after.length > 45 ? '…' : '');
-        parts = [...(prefix ? [{ html: prefix, pdf: prefix, changed: false }] : []),
-        ...parts.slice(first, last + 1), ...(suffix ? [{ html: suffix, pdf: suffix, changed: false }] : [])];
-      }
-    }
-    return rows[key] = ['html', 'pdf'].map(side => ({
-      label: side.toUpperCase(), parts: parts.map(part => {
-        const empty = part.changed && !part[side].trim() && !!part[side === 'html' ? 'pdf' : 'html'].trim();
-        return { ...part, changed: part.changed && !missing, text: empty ? '' : part[side], source: !compact && value.source
-          ? { index: value.source.index, start: value.source.start + part.start, end: value.source.start + part.end } : undefined };
-      })
-    }));
-  }
-  sourceEntry(index, start, end, marked, text = index.raw.slice(start, end)) {
-    return { index, start, end, marked, text,
-      before: index.raw.slice(Math.max(0, start - 160), start), after: index.raw.slice(end, end + 160) };
-  }
-  sourceIndex(source) {
-    this.template ||= this.document.createElement("template");
-    const starts = [], ends = [], formats = [];
-    const stack = [{ name: '', italic: false, bold: false, tags: [] }];
-    let raw = "", ignored = "";
-    const tokens = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\/?[a-z][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>|&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|[^<&]+|[<&]/gi;
-    for (const token of source.matchAll(tokens)) {
-      const text = token[0], tag = /^<(\/?)\s*([a-z][\w:-]*)/i.exec(text);
-      if (ignored) {
-        if (tag?.[1] && tag[2].toLowerCase() === ignored) ignored = "";
-        continue;
-      }
-      let value = text, encoded = false;
-      if (tag) {
-        const name = tag[2].toLowerCase();
-        if (!tag[1] && /^(head|script|style)$/.test(name)) ignored = name;
-        if (tag[1]) {
-          const at = stack.findLastIndex(value => value.name === name);
-          if (at > 0) {
-            Object.assign(stack[at].definition, { closeStart: token.index, closeEnd: token.index + text.length, closing: text, rawEnd: raw.length });
-            stack.length = at;
-          }
-        } else if (!ignored && !/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name) && !/\/\s*>$/.test(text)) {
-          const inherited = stack.at(-1);
-          const definition = window.PdfSelectionDiff.htmlFontDefinition(name, text, raw.length, token.index);
-          stack.push({
-            name, definition, italic: definition.italic ?? inherited.italic, bold: definition.bold ?? inherited.bold,
-            tags: definition.italic !== null || definition.bold !== null ? [...inherited.tags, definition] : inherited.tags
-          });
-        }
-        value = (tag[1] && /^(p|div|li|h[1-6])$/.test(name)) || name === "br" ? "\n" : "";
-        encoded = true;
-      } else if (text.startsWith("<!")) value = "";
-      else if (text.startsWith("&") && text.endsWith(";")) {
-        this.template.innerHTML = text;
-        value = this.template.content.textContent;
-        encoded = value !== text;
-      }
-      raw += value;
-      for (let i = 0; i < value.length; i++) {
-        starts.push(token.index + (encoded ? 0 : i));
-        ends.push(token.index + (encoded ? text.length : i + 1));
-        formats.push(stack.at(-1));
-      }
-    }
-    return new window.PdfSelectionDiff.PdfSourceIndex(this, { source, raw, starts, ends, formats });
-  }
-  editorSourceIndex(model = this.model, targets, index) {
-    this.model = model;
-    this.pdf = this.environment.getPdf?.() || this.pdf;
-    let pairs = this.sourceIndexes.get(model);
-    if (!pairs) this.sourceIndexes.set(model, pairs = new WeakMap());
-    const previous = pairs.get(this.pdf), version = model.getVersionId?.();
-    const source = version !== undefined && previous?.version === version ? previous.source : model.getValue();
-    if (!index && previous?.source === source && previous.version === version) index = previous;
-    const created = !index;
-    if (created) index = this.sourceIndex(source);
-    Object.assign(index, { version, model, targets: targets || index.targets || previous?.targets || [] });
-    pairs.set(this.pdf, index);
-    this.index = index;
-    if (created && previous) {
-      const { start, oldEnd, newEnd } = window.PdfSelectionDiff.changedRange(previous.raw, index.raw);
-      const shift = range => range && (range.end <= start ? 0 : range.start >= oldEnd ? newEnd - oldEnd : null);
-      // Keep confirmed, unchanged passages; only edited passages need a new diff.
-      for (const target of new Set([...index.targets, ...(this.environment.getTargets?.() || []),
-        this.getDocumentIndex(this.pdf, this.environment.getSourcePages?.())].filter(Boolean))) {
-        const original = previous.connections.get(target) || [];
-        const retained = original.map(item => {
-          const delta = shift(item);
-          if (delta !== null) return { ...item, start: item.start + delta, end: item.end + delta };
-          if (item.start > start || item.end < oldEnd || !item.editorDiff || item.editorDiff.reliable === false) return null;
-          return index.rememberConnection(item.start, item.end + newEnd - oldEnd, target,
-            { start: item.targetStart, end: item.targetEnd }, { previous: item });
-        }).filter(Boolean);
-        if (retained.length) index.connections.set(target, retained);
-        const reverse = (target.connections?.get(previous) || []).flatMap(item => {
-          const delta = shift({ start: item.targetStart, end: item.targetEnd });
-          return delta === null ? [] : [{ ...item, targetStart: item.targetStart + delta, targetEnd: item.targetEnd + delta }];
-        });
-        if (reverse.length) target.connections.set(index, reverse);
-        const cached = previous.pageScopes.get(target), delta = shift(cached?.scope);
-        if (cached?.scope && delta !== null) index.pageScopes.set(target, {
-          ...cached, scope: { ...cached.scope, start: cached.scope.start + delta, end: cached.scope.end + delta },
-          connections: cached.connections?.map(item => ({ ...item, start: item.start + delta, end: item.end + delta }))
-        });
-        else if (retained.length && retained.length === original.length
-          && cached?.scope?.start <= start && cached.scope.end >= oldEnd && cached.connections?.every(item => original.includes(item)))
-          index.pageScopes.set(target, { prepared: cached.prepared,
-            scope: { start: cached.scope.start, end: cached.scope.end + newEnd - oldEnd },
-            connections: cached.connections.map(item => retained[original.indexOf(item)]) });
-        // Formatting edits keep reverse scopes in the same text coordinates too.
-        if (previous.raw === index.raw) {
-          const reverseScope = target.pageScopes?.get(previous);
-          if (reverseScope) target.pageScopes.set(index, reverseScope);
-        }
-      }
-    }
+  editorSourceIndex(documentModel = this.editorDocument) {
+    const pdf = this.environment.getPdf?.() || this.pdf;
+    const numbers = this.environment.getSourcePages?.(), sourcePageKey = numbers ? `pages:${numbers.join(',')}` : '';
+    Object.assign(this, { editorDocument: documentModel, pdf });
+    const pairs = this.comparisons.get(this.model) || this.comparisons.set(this.model, new WeakMap()).get(this.model);
+    let previous = pairs.get(pdf);
+    const snapshot = documentModel.snapshot;
+    if (previous?.sourcePageKey !== sourcePageKey) { previous = undefined; this.review = null; }
+    if (previous?.source === snapshot.source && previous.version === snapshot.version) return this.index = previous;
+    const index = this.index = new window.PdfSelectionDiff.PdfConnections(this, documentModel);
+    index.sourcePageKey = sourcePageKey;
+    pairs.set(pdf, index);
+    if (previous) index.inherit(previous);
     return index;
   }
-  reviewAnchor(item, currentIndex = this.index) {
-    const source = item?.pdfSource;
-    if (!source) return null;
-    let anchors = this.reviewAnchors.get(item);
-    if (!anchors) this.reviewAnchors.set(item, anchors = new WeakMap());
-    // Read the candidate's confirmed diff, including after its HTML offsets move.
-    // Popup layout must never search again or prepare another source mapping.
-    for (const { index } of this.environment.getVisiblePages?.() || []) {
-      if (!index?.layer?.isConnected) continue;
-      const connections = source.index.connections.get(index), currentConnections = currentIndex?.connections.get(index);
-      let cached = anchors.get(index);
-      if (!cached || cached.connections !== connections || cached.currentIndex !== currentIndex || cached.currentConnections !== currentConnections) {
-        const hit = source.index.connectedRange(index, source.start, source.end, false, undefined, true)
-          || currentIndex && currentIndex !== source.index && currentIndex.connectedRange(index, item.sourceStart, item.sourceEnd, false, undefined, true)
-          || item.missing && source.index.missingRange(index, source.start, source.end);
-        cached = { connections, currentIndex, currentConnections, hit };
-        anchors.set(index, cached);
-      }
-      const hit = cached.hit;
-      if (!hit) continue;
-      const layer = index.layer.getBoundingClientRect();
-      if (cached.bounds) return {
-        left: layer.left + cached.bounds.left * layer.width,
-        top: layer.top + cached.bounds.top * layer.height, bottom: layer.top + cached.bounds.bottom * layer.height
-      };
-      const end = index.raw.slice(hit.start, hit.end).trim() ? hit.start + index.raw.slice(hit.start, hit.end).trimEnd().length : hit.start;
-      const bounds = { left: Infinity, top: Infinity, bottom: -Infinity };
-      const range = this.document.createRange();
-      for (const part of index.fontRuns(hit.start, end, true)) {
-        if (end > hit.start && !index.raw.slice(Math.max(hit.start, part.start), Math.min(end, part.end)).trim()) continue;
-        range.setStart(part.node, Math.max(0, Math.min(part.node.length, hit.start - part.start)));
-        range.setEnd(part.node, Math.max(0, Math.min(part.node.length, end - part.start)));
-        for (const box of range.getClientRects()) if (box.height && (box.width || end === hit.start)) {
-          bounds.left = Math.min(bounds.left, box.left);
-          bounds.top = Math.min(bounds.top, box.top);
-          bounds.bottom = Math.max(bounds.bottom, box.bottom);
+  findLocations(pdf, entries, visibleOnly = false, visible) {
+    const scope = this.environment.getSourcePages?.(), full = this.getDocumentIndex(pdf, scope);
+    visible ??= this.environment.getVisiblePages?.() || [];
+    const pageIndexes = visible.map(page => page.index);
+    const hasLayoutBreaks = full?.pages?.some(page => page.breaks?.length), prepared = new Map(), locations = [];
+    for (const originalEntry of entries) {
+      const { index: source, start, end, marked } = originalEntry, fragments = [];
+      let absentRanges;
+      if (source) {
+        if (!prepared.has(source)) prepared.set(source, {
+          missing: source.getDifferences(pageIndexes).items.filter(item => item.missing),
+          document: hasLayoutBreaks ? source.targetConnections(full).toSorted((a, b) => a.start - b.start) : []
+        });
+        const data = prepared.get(source);
+        absentRanges = data.missing;
+        const documentRanges = data.document.filter(range => range.start < end && range.end > start);
+        const split = visibleOnly || marked || documentRanges.some(({ targetStart, targetEnd }, i) => {
+          const next = documentRanges[i + 1];
+          return next && (targetStart > next.targetStart || /\S/u.test(full.raw.slice(targetEnd, next.targetStart)));
+        });
+        if (split) {
+          const connections = documentRanges.length ? documentRanges
+            : data.visible ??= source.pairs.filter(({ target }) => target === full || pageIndexes.includes(target));
+          if (connections.length && !connections.some(range => range.start <= start && range.end >= end)) {
+            for (const ranges of [connections, absentRanges]) for (const range of ranges) {
+              const from = Math.max(start, range.sourceStart ?? range.start), to = Math.min(end, range.sourceEnd ?? range.end);
+              if (from < to) fragments.push({ ...source.entry(from, to, marked), originalEntry });
+            }
+          }
         }
       }
-      if (bounds.bottom !== -Infinity) {
-        if (layer.width && layer.height) cached.bounds = {
-          left: (bounds.left - layer.left) / layer.width,
-          top: (bounds.top - layer.top) / layer.height, bottom: (bounds.bottom - layer.top) / layer.height
-        };
-        return bounds;
+      for (const entry of fragments.length ? fragments.sort((a, b) => a.start - b.start) : [originalEntry]) {
+        const absent = this.textEnabled && absentRanges?.find(({ sourceStart, sourceEnd }) =>
+          entry.start === entry.end ? entry.marked && entry.start >= sourceStart && entry.start <= sourceEnd
+            : entry.start < sourceEnd && entry.end > sourceStart);
+        if (absent) {
+          const { sourceStart: start, sourceEnd: end, comparison } = absent;
+          const span = { index: source, start, end }, difference = { ...comparison, missing: true };
+          const mapped = full && source.missingRange(full, start, end, comparison);
+          const targets = (mapped ? full.pages : visible).flatMap(page => {
+            if (mapped && (mapped.start < page.start || mapped.end > page.end || mapped.endBias && mapped.start === page.start)) return [];
+            const range = mapped ? { ...mapped, start: mapped.start - page.start, end: mapped.end - page.start }
+              : page.index?.raw.trim() && source.missingRange(page.index, start, end, comparison);
+            return range ? [{ pageNumber: page.number, range, start, end, marked: true, source: span, difference,
+              text: mapped ? full.raw.slice(mapped.start, mapped.end) : '',
+              ...(mapped && { item: page.parts.find(part => part.end >= mapped.start)?.item }) }] : [];
+          });
+          locations.push({ entry, targets, queries: [], notice: { ...difference, source: span } });
+          continue;
+        }
+        let hit = source || visibleOnly ? null : full?.search(entry), index = full, number;
+        // An exact hit ends the search. Keep the first approximate hit while trying later pages.
+        for (let at = 0; source && at <= visible.length; at++) {
+          const page = visible[at], target = page ? page.index : full;
+          if (!target) continue;
+          const found = !page && (hit || visibleOnly) ? source.range(target, entry.start, entry.end, false, undefined, true)
+            : source.locate(target, entry, false, target.connections.get(source)?.scope, true, { visiblePage: !!page });
+          if (!found || hit && found.approximate) continue;
+          hit = found; index = target;
+          if (page) number = page.number;
+          if (!hit.approximate) break;
+        }
+        if (!hit) {
+          locations.push({ entry, targets: [], queries: source ? [] : [entry.text] });
+          continue;
+        }
+        const caret = hit.start === hit.end, counterpart = index.raw.slice(hit.start, hit.end);
+        const difference = entry.difference || (hit.approximate || entry.text !== counterpart ? { html: entry.text, pdf: counterpart } : null);
+        const span = source && { index: source, start: entry.start, end: entry.end };
+        const targets = (index.pages || [{ number, start: 0, end: index.raw.length, parts: index.parts }]).flatMap(page => {
+          if (!(caret ? hit.start >= page.start && hit.start <= page.end : hit.start < page.end && hit.end > page.start)) return [];
+          const fragment = index.entry(Math.max(hit.start, page.start), Math.min(hit.end, page.end), entry.marked, undefined, page);
+          const sourceRange = entry.marked || entry.start === entry.end ? entry
+            : source?.range(index, fragment.start, fragment.end, true, hit.connection);
+          return [{ pageNumber: page.number, item: page.parts.find(part => part.end > fragment.start)?.item,
+            difference, layer: index.layer, range: index.layer && { start: fragment.start, end: fragment.end },
+            marked: entry.marked, text: fragment.text, before: fragment.before, after: fragment.after,
+            ...(difference && span && { source: span }),
+            ...((sourceRange || caret) && { index: source, start: sourceRange?.start ?? entry.start, end: sourceRange?.end ?? entry.end }) }];
+        });
+        locations.push({ entry, targets, approximate: hit.approximate, notice: entry.marked && difference && { ...difference, source: span } });
       }
     }
-    return null;
+    if (visibleOnly || full || locations.every(hit => hit.targets.length && !hit.approximate)) return locations;
+    return this.indexDocument(pdf, scope).then(index => index ? this.findLocations(pdf, entries) : locations);
   }
-  readPageText(page) {
-    if (!pageTexts.has(page)) pageTexts.set(page, Promise.resolve().then(() => page.getTextContent())
-      .catch(error => {
-        pageTexts.delete(page);
-        throw error;
-      }));
-    return pageTexts.get(page);
+  reviewAnchor(item) {
+    return item?.pdfSource && this.reviewAnchors([item.pdfSource]).get(item.pdfSource) || null;
   }
-  async readPageFonts(page, items) {
-    if (fontPages.has(page)) return fontPages.get(page);
-    fontPages.set(page, (async () => {
-      const ops = window.pdfjsLib?.OPS || { save: 10, restore: 11, setFont: 37, setTextRenderingMode: 38,
-        showText: 44, showSpacedText: 45, nextLineShowText: 46, nextLineSetSpacingShowText: 47 };
-      const textOps = new Set([ops.showText, ops.showSpacedText, ops.nextLineShowText, ops.nextLineSetSpacingShowText]);
-      const invisibleFonts = new Set(), stack = [];
-      let fontId = null, mode = 0, failed = false;
-      try {
-        const list = await page.getOperatorList?.();
-        for (let i = 0; i < (list?.fnArray.length || 0); i++) {
-          const fn = list.fnArray[i], args = list.argsArray[i];
-          if (fn === ops.save) stack.push([fontId, mode]);
-          else if (fn === ops.restore && stack.length) [fontId, mode] = stack.pop();
-          else if (fn === ops.setFont) fontId = args[0];
-          else if (fn === ops.setTextRenderingMode) mode = args[0];
-          else if (textOps.has(fn)
-            && (mode & 3) === 3) invisibleFonts.add(fontId);
-        }
-      } catch {
-        failed = true; /* Text comparison remains available. */
+  reviewAnchors(entries, pdf = this.environment.getPdf?.() || this.pdf) {
+    const anchors = new Map(), visible = entries.length && this.environment.getVisiblePages?.();
+    if (!visible?.length) return anchors;
+    const layers = new Map(visible.map(({ number, index }) => [number, index]));
+    for (const { entry, targets } of this.findLocations(pdf, entries, true, visible)) {
+      const original = entry.originalEntry || entry;
+      if (anchors.has(original)) continue;
+      for (const target of targets) {
+        const index = layers.get(target.pageNumber);
+        if (!index?.layer?.isConnected) continue;
+        const { hits, focusHit } = index.locateLayer([], [target]);
+        const div = index.layer.closest('.page') || index.layer;
+        const box = highlights.measureHighlights(div, index, hits, focusHit).notices[0]?.box;
+        if (!box) continue;
+        const page = div.getBoundingClientRect(), sx = page.width / div.offsetWidth, sy = page.height / div.offsetHeight;
+        const top = page.top + div.clientTop * sy;
+        anchors.set(original, { top: top + box.y * div.clientHeight * sy, bottom: top + (box.y + box.h) * div.clientHeight * sy,
+          left: page.left + div.clientLeft * sx + box.x * div.clientWidth * sx + (box.caret ? 2 : 0) });
+        break;
       }
-      const fonts = new Map(), textFonts = new Set();
-      let letters = 0, boldLetters = 0;
-      for (const item of items) {
-        let style = fonts.get(item.fontName);
-        if (!style) {
-          const id = item.fontName, font = id && page.commonObjs?.has(id) ? page.commonObjs.get(id) : null;
-          style = this.fontStyle(font, id || '');
-          if (failed) {
-            style.bold = style.italic = null;
-            style.reason = '字体读取失败';
-          } else if (invisibleFonts.has(id)) {
-            // Invisible OCR retains declarations, not scan-derived style evidence.
-            style.declaredBold = style.bold;
-            style.declaredItalic = style.italic;
-            style.reason ||= 'OCR 字体';
-          }
-          fonts.set(id, style);
-        }
-        const count = item.str?.replace(/\s/g, '').length || 0;
-        if (count) textFonts.add(style);
-        letters += count;
-        if (style.bold === true) boldLetters += count;
-      }
-      const dominantBold = letters > 0 && boldLetters / letters >= 0.8;
-      for (const key of ['bold', 'italic']) {
-        if (!textFonts.size || !(key === 'bold' && dominantBold) && ![...textFonts].every(font => font?.[key] === true)) continue;
-        const reason = key === 'bold' && boldLetters < letters ? '大部分文字声明为粗体' : `均为${key === 'bold' ? '粗体' : '斜体'}`;
-        for (const font of textFonts) {
-          if (font[key] !== true) continue;
-          if (key === 'bold') font.declaredBold = true;
-          font[key] = null;
-          font.reason = font.reason ? `${font.reason}：${reason}` : reason;
-        }
-      }
-      return fonts;
-    })());
-    return fontPages.get(page);
-  }
-  layerFonts(view, layer, refresh) {
-    const page = view?.pdfPage, objects = page?.commonObjs, fonts = new Map();
-    if (page?.getTextContent && !pageFontItems.has(page)) {
-      pageFontItems.set(page, { items: [], fonts: new Map() });
-      this.readPageText(page).then(async content => {
-        const items = content.items.filter(item => item.str?.length);
-        const fonts = await this.readPageFonts(page, items);
-        pageFontItems.set(page, { items, fonts }); refresh();
-      }).catch(() => pageFontItems.delete(page));
     }
-    const data = pageFontItems.get(page), items = data?.items || [];
-    const spans = (view?._textHighlighter?.textDivs || [...layer.querySelectorAll('span[role="presentation"]')]).filter(span => span.textContent);
-    const names = new Map();
-    if (spans.length === items.length && spans.every((span, i) => span.textContent === items[i].str))
-      spans.forEach((span, i) => names.set(span, items[i]));
-    return Object.assign(element => {
-      const item = names.get(element);
-      const observed = item && this.textItemFont(data?.fonts, item);
-      if (observed) return observed;
-      const css = element.ownerDocument.defaultView.getComputedStyle(element), family = css.fontFamily;
-      const id = item?.fontName || element.dataset?.fontName;
-      const key = `${id}:${family}:${css.fontStyle}:${css.fontWeight}`;
-      if (!fonts.has(key)) {
-        const font = id && objects?.has(id) ? objects.get(id) : objects && [...objects]
-          .find(([, value]) => value.loadedName && family.includes(value.loadedName))?.[1];
-        const style = data?.fonts.get(id) || this.fontStyle(font, family, css);
-        fonts.set(key, page?.getTextContent && !data?.fonts.has(id)
-          ? { ...style, bold: null, italic: null, reason: '字体渲染模式检查中' } : style);
-      }
-      return fonts.get(key);
-    }, { items: names, spans });
+    return anchors;
   }
-  async indexDocument(pdf, numbers) {
-    let documents = this.documents.get(pdf);
-    if (!documents) this.documents.set(pdf, documents = new Map());
-    const key = numbers ? `pages:${numbers.join(',')}` : '';
-    if (documents.has(key)) return documents.get(key).task;
-    const cached = {};
-    documents.set(key, cached);
-    cached.task = (async () => {
-      let raw = "", mappedStart = 0;
-      const pages = [], mapped = { text: "", starts: [], ends: [] };
-      for (const number of numbers || Array.from({ length: pdf.numPages }, (_, i) => i + 1)) {
-        if (!this.environment.isCurrent(pdf)) return null;
-        await this.environment.waitForIdle(pdf);
-        if (!this.environment.isCurrent(pdf)) return null;
-        const page = await pdf.getPage(number), content = await this.readPageText(page);
-        if (!this.environment.isCurrent(pdf)) return null;
-        const start = raw.length, parts = [];
-        let previous = null, pageRaw = "";
-        for (const item of content.items.filter(item => item.str?.trim()).sort((a, b) =>
-          Math.round((this.textItemBaseline(b) - this.textItemBaseline(a)) / Math.max(a.height, b.height)) || a.transform[4] - b.transform[4])) {
-          if (previous && !pageRaw.endsWith("\n")) {
-            const lineBreak = Math.abs(this.textItemBaseline(item) - this.textItemBaseline(previous)) > Math.max(item.height, previous.height) * 0.5;
-            if (lineBreak) pageRaw += "\n";
-            else if (item.transform[4] - previous.transform[4] - previous.width > Math.max(item.height, previous.height) * 0.08) pageRaw += " ";
+  async indexDocument(pdf, numbers, source) {
+    numbers = numbers ? [...numbers] : undefined;
+    const documents = this.documents.get(pdf) || this.documents.set(pdf, new Map()).get(pdf);
+    const key = numbers ? `pages:${numbers.join(',')}` : '', task = documents.get(key)?.task;
+    if (task) return task;
+    const { PdfConnections, normalized, significantText } = window.PdfSelectionDiff;
+    if (numbers) source ??= this.environment.getSourceIndex?.();
+    const index = new PdfConnections(this, { pdf, sourcePages: numbers, raw: '', pages: [], normalized: null });
+    documents.set(key, index);
+    return index.task = Promise.resolve().then(async () => {
+      let mappedStart = 0, mapped;
+      for (const number of index.sourcePages || Array.from({ length: index.pdf.numPages }, (_, i) => i + 1)) {
+        if (!this.environment.isCurrent(index.pdf)) return null;
+        await this.environment.waitForIdle(index.pdf);
+        if (!this.environment.isCurrent(index.pdf)) return null;
+        const page = await index.pdf.getPage(number), ordinary = await readPageText(page);
+        if (!this.environment.isCurrent(index.pdf)) return null;
+        const columns = source && pageData(page).columnText();
+        let content = ordinary;
+        if (columns) {
+          const limit = Math.min(significantText(source.raw).length, significantText(ordinary.raw).length);
+          let best = 0;
+          for (const layout of [ordinary, columns]) {
+            if (best >= limit) break;
+            const target = new PdfConnections(source, { ...layout, sourcePages: [number] });
+            source.connect(target);
+            const matched = source.targetConnections(target).flatMap(connection =>
+              (source.compare(connection, true)?.parts || []).flatMap(part =>
+                part.changed ? [] : [[connection.start + part.start, connection.start + part.end]]));
+            let score = 0, edge = 0;
+            for (const [start, end] of matched.sort((a, b) => a[0] - b[0])) {
+              if (end <= edge) continue;
+              score += source.raw.slice(Math.max(edge, start), end).replace(/[\s\-\u00ad\u2010\u2011]/gu, '').length;
+              edge = end;
+            }
+            if (score > best) { best = score; content = layout; }
           }
-          parts.push({ start: start + pageRaw.length, end: start + pageRaw.length + item.str.length, item });
-          pageRaw += item.str;
-          if (item.hasEOL) pageRaw += "\n";
-          previous = item;
         }
-        pages.push({ number, start, end: start + pageRaw.length, parts });
-        raw += pageRaw + "\n";
-        if (!/[-\u2010\u2011]\s*$/.test(raw.slice(mappedStart))) {
-          window.PdfSelectionDiff.normalized(raw.slice(mappedStart), mapped, mappedStart); mappedStart = raw.length;
-        }
+        const start = index.raw.length;
+        index.pages.push({ number, start, end: start + content.raw.length, horizontal: content.horizontal,
+          columnText: content.horizontal ? content : undefined,
+          parts: content.parts.map(part => ({ ...part, start: start + part.start, end: start + part.end })),
+          breaks: content.breaks.map(at => start + at) });
+        index.raw += content.raw + '\n';
+        const segment = index.raw.slice(mappedStart);
+        if (/[-\u2010\u2011]\s*$/.test(segment)) continue;
+        mapped = normalized(segment, mapped, mappedStart);
+        mappedStart = index.raw.length;
       }
-      window.PdfSelectionDiff.normalized(raw.slice(mappedStart), mapped, mappedStart);
-      cached.index = new window.PdfSelectionDiff.PdfSourceIndex(this, { raw, pages, normalized: mapped, sourcePages: numbers });
-      if (this.environment.isCurrent(pdf)) this.environment.onIndexed?.();
-      return cached.index;
-    })().catch(error => {
-      documents.delete(key);
-      throw error;
-    });
-    await cached.task;
-    if (!cached.index) documents.delete(key);
-    return cached.index || null;
+      index.normalized = normalized(index.raw.slice(mappedStart), mapped, mappedStart);
+      if (this.environment.isCurrent(index.pdf)) this.environment.onIndexed?.();
+      return index;
+    }).then(result => result || discard(), error => { discard(); throw error; });
+    function discard() {
+      if (documents.get(key) === index) documents.delete(key);
+      return null;
+    }
   }
-  getDocumentIndex(pdf, numbers) { return this.documents.get(pdf)?.get(numbers ? `pages:${numbers.join(',')}` : '')?.index; }
+  getDocumentIndex(pdf, numbers) { return window.PdfSelectionDiff.documentIndex(this.documents, pdf, numbers); }
+  columnText(pdf, number) {
+    return this.getDocumentIndex(pdf, this.environment.getSourcePages?.())?.pages.find(page => page.number === number)?.columnText;
+  }
   async indexFonts(pdf, source, signal, numbers) {
-    const index = await this.indexDocument(pdf, numbers);
+    const index = await this.indexDocument(pdf, numbers, numbers && source);
     if (!index || signal?.aborted) return null;
-    source?.diff();
-    const ranges = source?.preparation.pairs.flatMap(([connection, target]) => target === index ? [connection] : []);
+    const prepared = source?.connect();
+    const ranges = prepared?.pages.includes(index) ? source.targetConnections(index) : [];
     for (const entry of index.pages) {
       if (entry.parts.every(part => part.font)
         || source && !ranges.some(hit => hit.targetStart < entry.end && hit.targetEnd > entry.start)) continue;
@@ -574,9 +675,9 @@ class PdfLocator {
         if (!this.environment.isCurrent(pdf)) return;
         const page = await pdf.getPage(entry.number);
         if (!this.environment.isCurrent(pdf)) return;
-        const fonts = await this.readPageFonts(page, entry.parts.map(part => part.item));
+        const fonts = await readPageFonts(page);
         if (!this.environment.isCurrent(pdf)) return;
-        for (const part of entry.parts) part.font = this.textItemFont(fonts, part.item);
+        for (const part of entry.parts) part.font = fonts.get(part.item.fontName);
         index.fontVersion = (index.fontVersion || 0) + 1;
       })().finally(() => { entry.fontTask = null; }));
     }
@@ -584,9 +685,8 @@ class PdfLocator {
   }
 }
 // Shared popup and session initialization.
-
 // PDF comparison is one review provider. Selection synchronization remains independent.
-let host, locator, highlights, listeningWindow = null;
+let host, locator, highlights, dismissed = null, listeningWindow = null;
 function readerWindow() {
   if (window.ReaderUI?.getPdfViewer) return window;
   try { if (window.opener && !window.opener.closed && window.opener.ReaderUI?.getPdfViewer) return window.opener; } catch { }
@@ -594,189 +694,177 @@ function readerWindow() {
 }
 function viewer() { return readerWindow()?.ReaderUI.getPdfViewer() || window.PdfSelection?.viewer; }
 function selection() { return readerWindow()?.PdfSelection || window.PdfSelection; }
-function activeFontStyles() {
-  const reader = readerWindow();
-  return reader && reader !== window ? reader.PdfReviewProvider?.locator.fontStyles || locator.fontStyles : locator.fontStyles;
-}
-// Only the reader owns decorations, including those in its paired editor.
+// The reader and its paired editor share mappings, document caches and candidates.
 function bind(target = readerWindow() || window) {
+  locator = selection()?.locator || (target && target !== window ? target.PdfReviewProvider?.locator : null) || locator;
   if (!locator) {
-    locator = window.PdfSelection?.locator || new PdfLocator({}, {
+    locator = new PdfLocator({}, {
       document, getPdf: () => viewer()?.pdfDocument,
       isCurrent: pdf => selection()?.selectionEnabled !== false && viewer()?.pdfDocument === pdf,
       waitForIdle: () => new Promise(resolve => setTimeout(resolve, 0))
     });
     try { locator.textEnabled = localStorage.getItem('mew.pdf-review.enabled') !== 'false'; } catch { }
-    window.addEventListener('replacement-review-closed', locator.prepareReview = locator.prepareReview.bind(locator));
   }
   if (target === listeningWindow) return;
-  listeningWindow?.removeEventListener('pdf-selection-difference', locator.prepareReview);
-  if (listeningWindow === window) {
-    window.removeEventListener('pdf-selection-sources', onSources);
-    window.removeEventListener('pdf-selection-reset', highlights.clearMarks);
-    highlights.clearMarks();
+  listeningWindow?.removeEventListener('pdf-selection-difference', onDifference);
+  const wasLocal = listeningWindow === window, isLocal = target === window;
+  if (wasLocal || isLocal) {
+    const bindEvent = isLocal ? 'addEventListener' : 'removeEventListener';
+    window[bindEvent]('pdf-selection-sources', onSources);
+    window[bindEvent]('pdf-selection-reset', highlights.clearMarks);
+    if (wasLocal) highlights.clearMarks();
   }
   listeningWindow = target;
-  target?.addEventListener('pdf-selection-difference', locator.prepareReview);
-  if (target === window) {
-    window.addEventListener('pdf-selection-sources', onSources);
-    window.addEventListener('pdf-selection-reset', highlights.clearMarks);
+  target?.addEventListener('pdf-selection-difference', onDifference);
+}
+function onReviewClosed(event) {
+  const api = selection(), { id, editor, model } = event.detail;
+  if (api?.selectionEnabled !== false && reviewIds.includes(id)) dismissed = {
+    editor, model, version: model.getVersionId?.(), range: editor.getSelection()?.toString(), interaction: api?.interactionId };
+}
+async function onDifference(event) {
+  bind();
+  if (selection()?.selectionEnabled === false) return;
+  const data = event.detail, { editor, notices, candidateId, kind, pdf, side, interactionId } = data;
+  const model = editor?.getModel(), readerHost = listeningWindow?.ReplacementReview, fontStyles = locator.fontStyles;
+  const destination = side === 'pdf' || reviewIds.some(id => readerHost?.isOpenFor(id, editor)) ? readerHost
+    : editor?.getDomNode()?.ownerDocument.defaultView.ReplacementReview || readerHost;
+  if (destination !== host || dismissed?.editor === editor && dismissed.model === model && dismissed.version === model?.getVersionId?.()
+    && dismissed.range === editor?.getSelection()?.toString() && dismissed.interaction === interactionId) return;
+  if (pdf !== viewer()?.pdfDocument || data.model && data.model !== model || !locator.textEnabled && !fontStyles.length) return;
+  const changed = candidateId && kind !== 'font' ? notices[0] : notices.find(value => {
+    if (typeof value.html !== 'string' || typeof value.pdf !== 'string'
+      || value.source && value.source.index.raw.slice(value.source.start, value.source.end) !== value.html) return false;
+    return window.PdfSelectionDiff.comparisonIndex(value).parts.some(part => value.selection === true ? part.changed : part.inconsistent);
+  });
+  const notice = changed || notices.find(value => value.source), source = notice?.source, hasSource = source && model;
+  if (changed ? !locator.textEnabled : !hasSource) return;
+  const request = { ...data, notice, kind: changed ? kind : 'font' }, selectedRange = editor?.getSelection?.()?.toString();
+  const { items, selection: selected } = hasSource ? await locator.reviewItems({ ...data, request,
+    source: source.index.source, version: source.index.version }) : { items: [] };
+  if (editor?.getModel() !== model || editor?.getSelection?.()?.toString() !== selectedRange) return;
+  const item = candidateId ? items.find(item => item.id === candidateId) : request.kind !== 'font' ? selected
+    : items.find(item => item.font && item.sourceStart < source.end && item.sourceEnd > source.start);
+  if (hasSource && !item) return;
+  if (item) request.focusId = item.id;
+  dismissed = null;
+  if (nativeEditor && side === 'html') {
+    if (item) host.showHover(review,
+      { editor, model, documentModel: editor.document, snapshot: editor.document.snapshot }, item, items, source);
+    if (!data.userSelection) return;
+    request.side = 'pdf';
   }
+  if (!hasSource) return host.showNotice({ title: 'PDF 文字差异', message: '文字不一致',
+    comparison: comparisonRows(notice, false, notice.missing, true), anchor: data.anchor, layout: presentation({ editor, request }) });
+  return host.openForSelection(locator.textEnabled ? 'pdf-ocr' : fontStyles.includes('italic') ? 'pdf-font' : 'pdf-bold', editor, request.focusId, request);
 }
 function presentation(context, item) {
   const reader = readerWindow() || window, source = context.editor?.getDomNode()?.ownerDocument.defaultView || window;
   const split = source !== reader, side = split ? context.request?.side || 'html' : 'pdf';
-  const request = context.request;
-  const element = request?.anchorElement, box = request?.anchorBox;
-  const rect = element?.isConnected && element.getBoundingClientRect();
-  const requested = (!item || item.sourceStart === request?.notice?.source?.start) && (rect && box ? {
-    left: rect.left + box.x * rect.width, top: rect.top + box.y * rect.height,
-    bottom: rect.top + (box.y + box.h) * rect.height
-  } : request?.anchor);
-  const anchor = item?.missing && requested
-    || item && side === 'pdf' && locator.reviewAnchor(item) || requested;
-  const destination = side === 'pdf' ? reader : source;
-  return {
-    side, switchable: split, switchLabel: side === 'pdf' ? '查看HTML' : '查看PDF', host: destination.ReplacementReview, window: destination,
-    container: viewer()?.container, eventBus: viewer()?.eventBus, anchor,
-    highlights: side === 'pdf' ? [anchor,
-      ...(context.highlightedItems || []).map(value => value !== item && locator.reviewAnchor(value))
-    ].filter(Boolean) : []
-  };
+  const { anchor: fallback, anchorElement: element, anchorBox: box, notice } = context.request || {};
+  // Prefer the measured click range when opening at an inline-tag boundary.
+  const pdf = side === 'pdf', destination = pdf ? reader : source, { container, eventBus, pdfDocument } = viewer() || {};
+  const rect = pdf && box && element?.isConnected && element.getBoundingClientRect();
+  const requested = (!item || item.sourceStart === notice?.source?.start) && (rect
+    ? { left: rect.left + box.x * rect.width, top: rect.top + box.y * rect.height, bottom: rect.top + (box.y + box.h) * rect.height }
+    : fallback);
+  const entry = item?.pdfSource, related = pdf && context.snapshot === context.documentModel?.snapshot
+    ? locator.reviewLists.get(item)?.entries.filter(value => value !== entry) || [] : [];
+  const anchors = locator.reviewAnchors(pdf && !requested && entry ? [entry, ...related] : related, pdfDocument);
+  const anchor = pdf ? requested || anchors.get(entry) || null : null;
+  return { side, switchable: split, switchLabel: pdf ? '查看HTML' : '查看PDF', host: destination.ReplacementReview, window: destination,
+    container, eventBus, anchor, highlights: [anchor, ...related.map(value => anchors.get(value))].filter(Boolean) };
 }
 function content(state, item) {
-  const { model } = state.context, edits = item?.options[0].edits || [], data = locator.reviewLists.get(state.items);
-  const message = item?.missing ? 'PDF OCR 缺少相关文字。' : item?.font ? locator.fontSummary(item.formats || [item])
+  const edits = item?.options[0].edits || [], data = locator.reviewLists.get(state.items);
+  const message = item?.missing ? 'OCR 层缺少相关文字。' : item?.font ? fontSummary(item.formats || [item])
     : item ? '文字不一致' : state.items.length ? '已到末尾，可返回上一条。' : '没有可审阅的差异。';
-  return {
-    message, edits: data?.groups.get(item)?.edits, allEdits: data?.edits,
-    all: data?.partial ? false : undefined,
-    comparison: item?.font ? ['htmlFont', 'font'].map((field, i) => ({ label: i ? 'PDF' : 'HTML', parts: [{ text: locator.fontSummary(item.formats, field) }] }))
-      : locator.comparisonRows(item?.comparison, !item?.selection, item?.missing),
+  return { message, edits: locator.reviewLists.get(item)?.edits, allEdits: data?.edits, all: data?.partial ? false : undefined,
+    comparison: item?.font ? ['htmlFont', 'font'].map((field, i) => ({ label: i ? 'PDF' : 'HTML', parts: [{ text: fontSummary(item.formats, field) }] }))
+      : comparisonRows(item?.comparison, !item?.selection, item?.missing, item?.selection),
     previewDecorations: item?.font || item?.missing ? item.previewDecorations ||= (data?.index || item.pdfSource?.index || locator.index).sourceSegments(item.sourceStart, item.sourceEnd, true).map(segment => ({
-      range: window.PdfSelectionDiff.rangeAt(model, segment.start, segment.end), options: { inlineClassName: item.missing ? 'mew-review-proposed' : 'mew-review-format', stickiness: 1 }
+      range: state.context.documentModel.rangeAt(segment.start, segment.end),
+      options: { inlineClassName: item.missing ? 'mew-review-proposed' : 'mew-review-format', stickiness: 1 }
     })) : [],
     apply: !!edits.length,
-    range: item?.range || (edits.length ? window.PdfSelectionDiff.rangeAt(model, Math.min(...edits.map(edit => edit.start)), Math.max(...edits.map(edit => edit.end))) : null),
-    options: [], applyLabel: item?.font ? '替换格式' : '替换', advance: false, expanded: false
-  };
+    range: item?.range || (edits.length ? state.context.documentModel.rangeAt(
+      Math.min(...edits.map(edit => edit.start)), Math.max(...edits.map(edit => edit.end))) : null),
+    options: [], applyLabel: item?.font ? '替换格式' : '替换', advance: false, expanded: false };
 }
-function pattern(value, index) {
-  if (value.missing || !index) return value;
-  const start = value.sourceStart, end = value.sourceEnd;
-  // Unknown or foreign source context may only match the candidate itself.
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > index.raw.length
-    || value.pdfSource && value.pdfSource.index !== index) return value;
-  if (value.selection) {
-    const changes = locator.comparisonParts(value.comparison).filter(part => part.changed);
-    if (changes.length === 1 && value.comparison.html.length === changes[0].html.length
-      && !(/^\s$/u.test(index.raw[start - 1] || '') && /^\s$/u.test(index.raw[end] || ''))) return value;
-    return JSON.stringify(['selection', value.comparison.html, value.comparison.pdf]);
-  }
-  let before = start, after = end;
-  const word = /^[\p{L}\p{M}\p{N}_'’\-]+$/u;
-  while (before > 0 && word.test(index.raw.slice(before - (index.raw.codePointAt(before - 2) > 0xffff ? 2 : 1), before)))
-    before -= index.raw.codePointAt(before - 2) > 0xffff ? 2 : 1;
-  while (after < index.raw.length && word.test(String.fromCodePoint(index.raw.codePointAt(after))))
-    after += index.raw.codePointAt(after) > 0xffff ? 2 : 1;
-  if (!value.font && value.options?.[0]) value.options[0].range = {
-    start: index.starts[before] ?? index.source.length,
-    end: after > before ? index.ends[after - 1] : index.starts[before] ?? index.source.length };
-  const prefix = index.raw.slice(before, start), suffix = index.raw.slice(end, after);
-  if ([...index.raw.slice(before, after)].length < 2
-    && [...(prefix + (value.comparison?.pdf ?? value.text ?? '') + suffix)].length < 2) return value;
-  const change = value.font ? [value.text, ...['italic', 'bold'].flatMap(key => [value.htmlFont[key], value.font[key]])]
-      : [value.comparison?.html, value.comparison?.pdf];
-  return JSON.stringify([!!value.font, change, prefix, suffix]);
-}
-function matchingItems(item, context, items) {
-  if (!item) return [];
-  const data = locator.reviewLists.get(items);
-  if (data) return (data.groups?.get(item) || data.groups?.get(pattern(item, data.index)))?.items || [];
-  const key = pattern(item, locator.index);
-  return items.filter(value => pattern(value, locator.index) === key);
-}
-function apply(state, all) {
-  const item = state.items[state.position], { editor, model, source, version } = state.context;
-  const index = locator.reviewLists.get(state.items)?.index || locator.index;
-  const offset = index.starts[item.sourceStart] ?? source.length;
-  if (index !== locator.editorSourceIndex(model)) return { offset };
-  if (all && locator.reviewLists.get(state.items)?.partial) throw new Error('完整差异队列仍在准备，请稍后替换全部');
-  const selected = all ? state.items : matchingItems(item, state.context, state.items), candidates = new Set(selected);
-  if (!all && item.font) for (const candidate of state.items)
-    if (candidate.font && selected.some(value => value.font && candidate.sourceStart < value.sourceEnd && candidate.sourceEnd > value.sourceStart))
+function apply({ item, items, position, context }, all) {
+  const { editor, documentModel } = context;
+  const data = locator.reviewLists.get(items), index = data?.index || locator.index;
+  const offset = index.starts[item.sourceStart] ?? context.source.length;
+  if (index !== locator.editorSourceIndex(documentModel)) return { offset };
+  if (all && data?.partial) throw new Error('完整差异队列仍在准备，请稍后替换全部');
+  const group = all ? data : locator.reviewLists.get(item), selected = all ? items : group?.items || [];
+  const candidates = new Set(selected);
+  let next, first, last;
+  for (const [at, candidate] of items.entries()) {
+    if (!all && item.font && candidate.font && !candidates.has(candidate)
+      && selected.some(value => value.font && candidate.sourceStart < value.sourceEnd && candidate.sourceEnd > value.sourceStart))
       candidates.add(candidate);
-  const edits = (candidates.size === selected.length && locator.reviewLists.get(selected)?.edits)
-    || [...candidates].flatMap(value => value.options[0].edits);
-  const position = state.items.findIndex((value, at) => at > state.position && !candidates.has(value));
-  const first = state.items.findIndex(value => candidates.has(value)), last = state.items.findLastIndex(value => candidates.has(value));
-  return { position: position < 0 ? state.items.length : position, priority: last - first + 1 === candidates.size,
-    apply: () => window.PdfSelectionDiff.applyEdits(editor, model, version, source, edits),
+    if (candidates.has(candidate)) { first ??= at; last = at; }
+    else if (at > position) next ??= at;
+  }
+  const edits = documentModel.validateEdits((candidates.size === selected.length && group?.edits)
+    || [...candidates].flatMap(value => value.options[0].edits));
+  return { position: next ?? items.length, priority: (last ?? -1) - (first ?? -1) + 1 === candidates.size,
+    apply: () => documentModel.applyEdits(edits, { editor }),
     offset: offset + edits.reduce((delta, edit) => delta + (edit.end <= offset
       ? edit.text.length - (edit.end - edit.start) : 0), 0) };
 }
-
 const review = {
-  compact: true, content, apply, presentation, matchingItems,
+  compact: true, content, apply, presentation,
   isCurrent: ({ source, ...context }) => (source === undefined || source === context.model.getValue()) && !!locator.prepareReview(context),
   available: editor => !editor || !!locator.prepareReview({ editor }),
-  focusIndex(items, request) {
-    const offset = request?.notice?.source?.start, text = this.id === 'pdf-ocr';
-    if (offset === undefined) return -1;
-    const found = items.findIndex(item => text ? !!item.font === (request?.kind === 'font')
-      && (item.sourceEnd > offset || item.sourceStart >= offset) : item.sourceEnd > offset);
-    return text && found < 0 ? items.length - 1 : found;
-  },
   containsSelection(item, request) {
     const source = request?.notice?.source;
-    return source && item && (this.id === 'pdf-ocr' ? item.sourceStart === source.start && item.sourceEnd === source.end
-      : item.sourceStart < source.end && item.sourceEnd > source.start);
+    return source && item && (this.id === 'pdf-ocr'
+      ? item.sourceStart === source.start && item.sourceEnd === source.end : item.sourceStart < source.end && item.sourceEnd > source.start);
   },
   selectComparison(context, part) {
-    const { index, start, end } = part.source, owner = index.locator.document.defaultView;
-    context.editor.setSelection(window.PdfSelectionDiff.rangeAt(context.model, start, end, index));
+    const owner = part.source.index.document.defaultView;
+    context.editor.setSelection(context.documentModel.rangeAt(part.source.start, part.source.end, true));
     owner.dispatchEvent(new owner.CustomEvent('pdf-selection-difference', { detail: { ...context, ...context.request, interactionId: undefined, snapshot: null, notices: [part] } }));
   },
   onSelect(item, context, items, previewEnabled = false) {
     context.editor.getDomNode()?.classList.toggle('mew-review-preview', previewEnabled);
-    context.highlightedItems = matchingItems(item, context, items);
-    selection()?.showReviewPointer(context.editor, context.highlightedItems);
+    selection()?.showReviewPointer(context.editor, locator.reviewLists.get(item)?.items || []);
   },
   onClose(context) {
-    delete context.highlightedItems;
     context.editor.getDomNode()?.classList.remove('mew-review-preview');
     selection()?.clearReviewPointer(context.editor);
   }
 };
 function onSources(event) {
-  if (selection()?.selectionEnabled === false) return;
-  const fontStyles = activeFontStyles();
-  const { editor, targets, enabled: highlighted } = event.detail;
-  const index = editor?.createDecorationsCollection && locator.prepareReview({ editor });
+  bind();
+  const { editor, pdf, enabled: highlighted, diffEnabled } = event.detail, context = { editor, pdf };
+  const index = editor?.createDecorationsCollection && locator.prepareReview(context);
   if (!index) return;
-  index.targets = targets;
-  const model = editor.getModel(), data = locator.reviewItems(), owner = editor.getDomNode()?.ownerDocument.defaultView;
+  const data = locator.completeReview(), owner = editor.getDomNode()?.ownerDocument.defaultView;
   const controller = nativeEditor ? editor : owner.mewWorkbench || owner.readerMonaco;
-  host.bindSuggestions(editor, currentModel => editor === selection()?.editor && locator.prepareReview({ editor, model: currentModel })
-    ? locator.reviewItems().plans : []);
-  if (editor.addAction && !editor.getAction('mew.pdf-difference')) {
+  host.bindSuggestions(editor, model => locator.prepareReview({ editor, model }) ? locator.completeReview().plans : []);
+  const id = 'mew.pdf-difference';
+  if (editor.addAction && !editor.getAction(id)) {
     const action = editor.addAction({
-      id: 'mew.pdf-difference', label: '查看 PDF 差异',
+      id, label: '查看 PDF 差异',
       async run(_, request) {
-        const model = editor.getModel();
-        if (!locator.prepareReview({ editor, model, version: request.version }) || model.uri.toString() !== request.model) return;
-        const noticeData = request.selection;
-        const items = noticeData ? locator.reviewItems({ request: { notice: { ...noticeData,
-          source: { index: locator.index, start: noticeData.start, end: noticeData.end } } } }).items : locator.reviewItems().items;
-        const item = items.find(item => item.id === request.id);
+        const context = { editor, version: request.version }, index = locator.prepareReview(context);
+        if (!index || context.model.uri.toString() !== request.model) return;
+        const span = request.selection;
+        const { items, selection: selected } = locator.completeReview({}, span && { ...span,
+          source: { index, start: span.start, end: span.end } });
+        const item = selected || items.find(item => item.id === request.id);
         if (!item) return;
-        const reader = readerWindow() || window, notice = { ...item.comparison, source: { index: locator.index, start: item.sourceStart, end: item.sourceEnd } };
         if (request.save) {
-          await apply({ items, position: items.indexOf(item), context: { editor, model, source: model.getValue(), version: request.version } }, false).apply?.();
-          return controller.save({ followPdf: false, model });
+          const position = selected?.queueRange[0] ?? items.indexOf(item);
+          await apply({ item, items, position, context: { ...context, source: context.model.getValue() } }, false).apply?.();
+          return controller.save({ followPdf: false, model: context.model });
         }
+        const reader = readerWindow() || window, notice = { ...item.comparison, missing: item.missing, source: item.pdfSource };
         reader.dispatchEvent(new reader.CustomEvent('pdf-selection-difference', { detail: {
-          editor, model, pdf: viewer()?.pdfDocument, notices: [notice], targets: locator.index.targets,
+          editor, model: context.model, pdf: context.pdf, notices: [notice],
           candidateId: item.font ? item.id : undefined, kind: item.font ? 'font' : 'text', side: 'pdf'
         } }));
         if (owner && owner !== reader) {
@@ -787,71 +875,70 @@ function onSources(event) {
     });
     editor.onDidDispose(() => action.dispose());
   }
-  const command = editor.getId?.() && `${editor.getId()}:mew.pdf-difference`;
-  const hover = nativeEditor ? item => host.hoverContent(review, { editor, model }, item, data.items) : item => locator.sourceHover(item, model, command);
-  highlights.updateSource(editor, [index, highlighted, data, model],
-    () => highlighted || nativeEditor ? index.sourceDecorations(data.items, fontStyles, locator.textEnabled, hover)
-      .map(mark => highlighted ? mark : { ...mark, options: { ...mark.options, inlineClassName: '', before: undefined } }) : []);
-  if (event.detail.diffEnabled && data) selection()?.showReviewPointer(editor, data.items, data);
+  const editorId = !nativeEditor && editor.getId?.();
+  const hover = nativeEditor ? item => host.hoverContent(review, context, item, data.items)
+    : item => sourceHover(item, context.model, editorId && `${editorId}:${id}`);
+  highlights.updateSource(editor, [index, highlighted, data, context.model],
+    () => highlighted || nativeEditor
+      ? sourceDecorations(index, data.items, locator.fontStyles, locator.textEnabled, hover, context.documentModel, !!highlighted) : []);
+  if (diffEnabled) selection()?.showReviewPointer(editor, data.items, data);
 }
 window.PdfReviewReady = (async () => {
-  if (!window.PdfSelectionDiff) await import('./pdf-selection-diff.js');
+  if (!window.MewEditorCore?.DocumentModel) await import('../editor-core.js');
+  if (!window.PdfSelectionDiff?.PdfConnections) await import('./pdf-connection.js');
   await window.PdfSelectionDiff.ready;
   if (!window.ReplacementReview || !window.ReviewHighlights) await import('./replacement-review.js');
   host = window.ReplacementReview;
-  highlights = window.ReviewHighlights.create({
-    document,
-    classes: { selection: 'mew-pdf-selection-highlight', pointer: 'mew-pdf-review-pointer', caret: 'mew-pdf-selection-caret' }
-  });
+  highlights = window.ReviewHighlights.create({ document, classes: {
+    selection: 'mew-pdf-selection-highlight', pointer: 'mew-pdf-review-pointer', caret: 'mew-pdf-selection-caret'
+  } });
   bind();
+  window.addEventListener('replacement-review-closed', onReviewClosed);
   window.PdfReviewProvider = {
-    PdfLocator, locator, highlights,
+    PdfLocator, get locator() { bind(); return locator; }, highlights,
+    textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, fontSummary, comparisonRows, readPageText, readPageFonts, layerFonts,
+    ...(!nativeEditor && { sourceHover }),
     setFontEnabled(value, key, persist = true) {
-      locator.fontStyles = ['italic', 'bold'].filter(name => !key || name === key ? value : locator.fontStyles.includes(name));
-      if (persist) for (const style of key ? [key] : ['italic', 'bold'])
+      locator.fontStyles = fontKeys.filter(name => !key || name === key ? value : locator.fontStyles.includes(name));
+      if (persist) for (const style of key ? [key] : fontKeys)
         selection()?.savePreference(`${style}Detection`, !!value, '无法保存字体探测设置');
-      for (const id of ['pdf-ocr', 'pdf-font', 'pdf-bold']) host.invalidate(id);
+      for (const id of reviewIds) host.invalidate(id);
       selection()?.clearReviewPointer();
       selection()?.refresh();
     }
   };
-  const unregister = [host.register({
-    ...review, locator,
-    id: 'pdf-ocr', label: 'PDF 文字差异审阅', isEnabled: () => locator.textEnabled,
+  const unregister = reviewIds.map((id, i) => host.register({
+    ...review, get locator() { bind(); return locator; }, id,
+    label: ['PDF 文字差异审阅', 'PDF 斜体探测', 'PDF 粗体探测'][i],
+    isEnabled: () => i === 0 ? locator.textEnabled : locator.fontStyles.includes(fontKeys[i - 1]),
     setEnabled(value) {
+      if (i) return (readerWindow()?.PdfReviewProvider || window.PdfReviewProvider).setFontEnabled(value, fontKeys[i - 1]);
       locator.textEnabled = value;
       selection()?.savePreference('textDetection', value, '无法保存文字差异设置');
       try { localStorage.setItem('mew.pdf-review.enabled', String(value)); } catch { }
-      for (const id of ['pdf-font', 'pdf-bold']) host.invalidate(id);
+      for (const id of reviewIds.slice(1)) host.invalidate(id);
       selection()?.refresh();
     }
-  }), ...['italic', 'bold'].map(key => host.register({
-    ...review, locator,
-    id: key === 'italic' ? 'pdf-font' : 'pdf-bold', label: key === 'italic' ? 'PDF 斜体探测' : 'PDF 粗体探测',
-    isEnabled: () => activeFontStyles().includes(key),
-    setEnabled(value) {
-      (readerWindow()?.PdfReviewProvider || window.PdfReviewProvider).setFontEnabled(value, key);
-    }
-  })), ...[
+  }));
+  for (const [id, label, setting, setEnabled, toggleOnly] of [
     ['pdf-selection', 'PDF 差异高亮', 'enabled', value => selection()?.setDiffHighlight(value), true],
     ['source-diff', '源码差异高亮', 'sourceEnabled', value => selection()?.setDiffHighlight(value, 'source'), true],
     ['pdf-selection-sync', 'PDF 与源码选区联动', 'selectionEnabled', value => selection()?.setSelectionHighlight(value)]
-  ].map(([id, label, setting, setEnabled, toggleOnly]) => host.register({
-    id, label, toggleOnly, setEnabled, available: () => !!selection() && (setting === 'selectionEnabled' || selection().selectionEnabled), isEnabled: () => selection()?.[setting] === true
-  }))];
-  let previousPdf = viewer()?.pdfDocument, previousApi = selection(), previousEnabled, previousFonts = activeFontStyles();
+  ]) unregister.push(host.register({
+    id, label, toggleOnly, setEnabled, isEnabled: () => selection()?.[setting] === true,
+    available: () => { const api = selection(); return !!api && (setting === 'selectionEnabled' || api.selectionEnabled); }
+  }));
+  let previousPdf = viewer()?.pdfDocument, previousEnabled, previousFonts = locator.fontStyles;
   const poll = nativeEditor ? null : setInterval(() => {
     bind();
-    const pdf = viewer()?.pdfDocument, api = selection(), fonts = activeFontStyles(), state = `${api?.enabled}:${api?.sourceEnabled}:${api?.selectionEnabled}:${fonts}`;
+    const pdf = viewer()?.pdfDocument, api = selection(), fonts = locator.fontStyles, state = `${!!api}:${api?.enabled}:${api?.sourceEnabled}:${api?.selectionEnabled}:${fonts}`;
     if (previousPdf !== pdf || previousFonts !== fonts) {
       const fontsChanged = previousFonts !== fonts;
       previousPdf = pdf; previousFonts = fonts;
-      for (const id of ['pdf-ocr', 'pdf-font', 'pdf-bold']) host.invalidate(id, context => fontsChanged || context.pdf !== pdf);
+      for (const id of reviewIds) host.invalidate(id, context => fontsChanged || context.pdf !== pdf);
     }
-    if (previousApi !== api || previousEnabled !== state) {
-      previousApi = api; previousEnabled = state; host.refreshMenu();
-    }
+    if (previousEnabled !== state) { previousEnabled = state; host.refreshMenu(); }
   }, 500);
-  window.addEventListener('pagehide', () => { clearInterval(poll); bind(null); highlights.dispose(); window.removeEventListener('replacement-review-closed', locator.prepareReview); unregister.forEach(dispose => dispose()); });
+  window.addEventListener('pagehide', () => { clearInterval(poll); bind(null); highlights.dispose(); window.removeEventListener('replacement-review-closed', onReviewClosed); unregister.forEach(dispose => dispose()); });
   return window.PdfReviewProvider;
 })();

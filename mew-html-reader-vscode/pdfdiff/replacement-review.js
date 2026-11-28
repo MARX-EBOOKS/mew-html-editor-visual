@@ -54,8 +54,10 @@ if (typeof module === 'object' && module.exports) {
       provideHover(document, position) {
         if (popup && contains(popup, document, position))
           return new vscode.Hover(popup.markdown, popup.range);
-        const hits = hovers.filter(mark => contains(mark, document, position));
-        if (hits.length) return new vscode.Hover(hits.flatMap(mark => mark.markdown), hits[0].range);
+        const selection = vscode.window.activeTextEditor?.document === document ? vscode.window.activeTextEditor.selection : null;
+        const range = selection?.contains(position) ? selection : new vscode.Range(position, position);
+        const hits = hovers.filter(mark => contains(mark, document, mark.range.start) && mark.range.intersection(range));
+        if (hits.length) return new vscode.Hover(hits.flatMap(mark => mark.markdown), hits[0].range.union(range));
       }
     }), vscode.languages.registerCodeActionsProvider(selector, {
       provideCodeActions: (document, range) => matches(document, range).flatMap(({ plan, index }) =>
@@ -89,9 +91,6 @@ if (typeof module === 'object' && module.exports) {
       }
       await panel.webview.postMessage({ type: 'reviewSourceAction', action: 'mew.pdf-difference', request });
     }));
-    for (const id of ["pdf-selection-sync","pdf-ocr","pdf-font","pdf-bold","pdf-selection","source-diff"])
-      subscriptions.push(vscode.commands.registerCommand(`mewReader.toggle.${id}`, () =>
-        panel.webview.postMessage({ type: 'reviewToggle', id })));
     subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => { returningToSource = true; }));
     subscriptions.push(vscode.window.onDidChangeTextEditorSelection(event => {
       const { document, selection } = event.textEditor;
@@ -102,8 +101,8 @@ if (typeof module === 'object' && module.exports) {
         if (!returningToSource) void panel.webview.postMessage({ type: 'reviewClose' });
       }
       if (interactive) returningToSource = false;
-      if (panel.active || !interactive || event.textEditor !== vscode.window.activeTextEditor || !selection.isEmpty) return;
-      if (hovers.some(mark => contains(mark, document, selection.active)))
+      if (panel.active || !interactive || event.textEditor !== vscode.window.activeTextEditor) return;
+      if (hovers.some(mark => contains(mark, document, mark.range.start) && mark.range.intersection(selection)))
         void vscode.commands.executeCommand('editor.action.showHover', { focus: 'noAutoFocus' }).then(undefined, reader.report);
     }));
     subscriptions.push(panel.webview.onDidReceiveMessage(message => {
@@ -154,10 +153,9 @@ if (typeof module === 'object' && module.exports) {
           if (!hit.intersection(editor.selection)) return;
           const range = hit.union(editor.selection);
           popup = { uri: document.uri, version: document.version, range, markdown: data.map(hoverMarkdown) };
-          if (message.focus) {
-            await vscode.commands.executeCommand('editor.action.hideHover');
-            if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision) return;
-          }
+          await vscode.commands.executeCommand('editor.action.hideHover');
+          if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision
+            || (!message.focus && (panel.active || vscode.window.activeTextEditor !== editor))) return;
           return vscode.commands.executeCommand('editor.action.showHover', { focus: message.focus ? 'autoFocusImmediately' : 'noAutoFocus' });
         }
         if (message.type === 'reviewPreview') {
@@ -185,58 +183,70 @@ if (typeof module === 'object' && module.exports) {
   function create({ document = window.document, classes = {} }) {
     const { selection: selectionClass = 'review-highlight', pointer: pointerClass = 'review-pointer',
       caret: caretClass = 'review-caret' } = classes;
-    const selectionAreas = new Map(), pointerAreas = new Map(), marks = new Map();
+    const selectionAreas = new Map(), pointerAreas = new Map(), marks = new Map(), measurements = new WeakMap();
     return { measureHighlights, paintHighlight, clearHighlights, clearMarks, updateSource, selectionRange,
       getHighlight: (div, pointer = false) => (pointer ? pointerAreas : selectionAreas).get(div),
       dispose() { clearHighlights(); clearHighlights(true); clearMarks(); } };
     function measureHighlights(div, index, hits, focusHit) {
-      // Measure the indexed text nodes in their reading order.
+      const page = div.getBoundingClientRect(), sx = page.width / div.offsetWidth, sy = page.height / div.offsetHeight;
+      const width = div.clientWidth * sx, height = div.clientHeight * sy;
       const boxes = [], notices = [];
-      let range;
+      let focus = null, range;
+      if (!width || !height) return { count: hits.length, focus, boxes, notices };
+      let cache = measurements.get(index);
+      if (!cache || cache.div !== div || cache.width !== width || cache.height !== height) {
+        cache = { div, width, height, ranges: new Map() };
+        measurements.set(index, cache);
+      }
+      const relative = box => ({
+        x: (box.left - page.left - div.clientLeft * sx) / width,
+        y: (box.top - page.top - div.clientTop * sy) / height,
+        w: box.width / width, h: box.height / height, caret: !!box.caret
+      });
       const union = (a, b) => {
         const left = Math.min(a.left, b.left), top = Math.min(a.top, b.top), right = Math.max(a.right, b.right);
         return { left, top, right, width: right - left, height: Math.max(a.top + a.height, b.top + b.height) - top };
       };
-      let focus = null;
       for (const hit of hits) {
-        let noticeBox = null;
-        const caret = hit.start === hit.end || !!hit.difference && !index.raw.slice(hit.start, hit.end).trim();
-        const at = caret && hit.endBias ? Math.max(0, hit.start - 1) : hit.start;
-        // Reading order can differ from DOM order; measure the indexed text nodes.
-        for (const part of index.fontRuns(at, caret ? at : hit.end, true)) {
-          range ||= (div.ownerDocument || document).createRange();
-          range.setStart(part.node, Math.max(0, hit.start - part.start));
-          range.setEnd(part.node, Math.max(0, Math.min(part.node.length, (caret ? hit.start : hit.end) - part.start)));
-          if (!caret && !range.toString().trim()) continue;
-          for (let box of caret ? [range.getBoundingClientRect()] : range.getClientRects()) if ((box.width || caret) && box.height) {
-            // Collapsed ranges can have a fractional width in Chromium. Always
-            // draw missing text as a visible caret at the insertion point.
-            if (caret) box = { left: box.left - 2, right: box.left + 2, top: box.top, width: 4, height: box.height, caret: true };
-            const previous = boxes.at(-1);
-            // Range rects can include both a span and its text, or adjoining spans.
-            if (previous && !previous.caret && !box.caret && Math.abs(previous.top - box.top) < .5 && Math.abs(previous.height - box.height) < .5
-              && box.left >= previous.left && box.left <= previous.right + .5) {
-              boxes[boxes.length - 1] = union(previous, box);
-            } else boxes.push(box);
-            noticeBox = noticeBox ? union(noticeBox, box) : box;
-            if (hit === focusHit && !focus) focus = box;
+        const caret = !index.raw.slice(hit.start, hit.end).trim();
+        const key = `${hit.start}:${hit.end}:${Number(caret)}:${Number(!!hit.endBias)}`;
+        let measured = cache.ranges.get(key);
+        if (!measured) {
+          const areas = [];
+          let noticeBox = null, first = null;
+          const at = caret && hit.endBias ? Math.max(0, hit.start - 1) : hit.start;
+          for (const part of index.fontRuns(at, caret ? at : hit.end, true)) {
+            range ||= (div.ownerDocument || document).createRange();
+            range.setStart(part.node, Math.max(0, Math.min(part.node.length, hit.start - part.start)));
+            range.setEnd(part.node, Math.max(0, Math.min(part.node.length, (caret ? hit.start : hit.end) - part.start)));
+            if (!caret && !range.toString().trim()) continue;
+            for (let box of caret ? [range.getBoundingClientRect()] : range.getClientRects()) if ((box.width || caret) && box.height) {
+              if (caret) box = { left: box.left - 2, right: box.left + 2, top: box.top, width: 4, height: box.height, caret: true };
+              const previous = areas.at(-1);
+              if (previous && !previous.caret && !box.caret && Math.abs(previous.top - box.top) < .5 && Math.abs(previous.height - box.height) < .5
+                && box.left >= previous.left && box.left <= previous.right + .5) areas[areas.length - 1] = union(previous, box);
+              else areas.push(box);
+              noticeBox = noticeBox ? union(noticeBox, box) : box;
+              first ||= box;
+            }
           }
+          measured = { boxes: areas.map(relative), box: noticeBox && relative(noticeBox), focus: first && relative(first) };
+          // Cache geometry only; source offsets, differences and notices belong to the current request.
+          if (noticeBox) cache.ranges.set(key, measured);
+          if (cache.ranges.size > 256) cache.ranges.delete(cache.ranges.keys().next().value);
         }
-        if (noticeBox) notices.push({ box: noticeBox, ...hit.difference, target: { index, start: hit.start, end: hit.end }, source: hit.source });
+        boxes.push(...measured.boxes);
+        if (hit === focusHit && !focus) focus = measured.focus;
+        if (measured.box) notices.push({ ...hit.difference, box: measured.box,
+          target: { index, start: hit.start, end: hit.end }, source: hit.source });
       }
-      const pageBox = div.getBoundingClientRect();
-      const sx = pageBox.width / div.offsetWidth, sy = pageBox.height / div.offsetHeight;
-      const relative = box => ({
-        x: (box.left - pageBox.left - div.clientLeft * sx) / (div.clientWidth * sx),
-        y: (box.top - pageBox.top - div.clientTop * sy) / (div.clientHeight * sy),
-        w: box.width / (div.clientWidth * sx), h: box.height / (div.clientHeight * sy), caret: !!box.caret
-      });
-      return { count: hits.length, focus: focus && relative(focus), boxes: boxes.map(relative), notices: notices.map(notice => ({ ...notice, box: relative(notice.box) })) };
+      return { count: hits.length, focus, boxes, notices };
     }
     function paintHighlight(div, boxes, color, pointer = false) {
       const store = pointer ? pointerAreas : selectionAreas;
       const previous = store.get(div);
-      if (previous?.boxes === boxes && previous.node.isConnected) return previous;
+      if (previous?.node.isConnected && previous.boxes.length === boxes.length
+        && previous.boxes.every((box, i) => box === boxes[i])) return previous;
       if (!boxes.length) {
         previous?.node.remove();
         store.delete(div);
@@ -284,7 +294,8 @@ if (typeof module === 'object' && module.exports) {
         marks.set(editor, state);
       }
       if (state.key?.length === key.length && key.every((value, i) => value === state.key[i])) return;
-      state.collection.set(decorations());
+      state.values = decorations();
+      state.collection.set(state.values);
       editor.render?.(true);
       state.key = key;
     }
@@ -298,12 +309,14 @@ if (typeof module === 'object' && module.exports) {
         const mark = collection.getRange(i);
         if (event?.lineRange ? mark?.intersectRanges(event.lineRange) : mark?.containsPosition(position)
           && (mark.isEmpty() || event?.source === 'keyboard' || position.lineNumber !== mark.endLineNumber || position.column !== mark.endColumn
-            || box && event.clientX < box.left + editor.getScrolledVisiblePosition(position)?.left * box.width / node.offsetWidth)) return mark;
+            || box && event.clientX < box.left + editor.getScrolledVisiblePosition(position)?.left * box.width / node.offsetWidth))
+          return { range: mark, item: marks.get(editor)?.values?.[i]?.reviewItem };
         // Missing text beside a space must also be reachable from that space.
         if (!event?.lineRange && mark?.isEmpty() && position.lineNumber === mark.startLineNumber
           && position.column + 1 === mark.startColumn && /^\s$/u.test(editor.getModel().getValueInRange({
             startLineNumber: position.lineNumber, startColumn: position.column,
-            endLineNumber: mark.startLineNumber, endColumn: mark.startColumn }))) return mark;
+            endLineNumber: mark.startLineNumber, endColumn: mark.startColumn })))
+          return { range: mark, item: marks.get(editor)?.values?.[i]?.reviewItem };
       }
       return null;
     }
@@ -334,7 +347,11 @@ if (typeof module === 'object' && module.exports) {
   const fields = Object.create(null);
   const get = name => fields[name] ||= panel.querySelector(`[data-${name}]`);
   function message(text) { get('status').textContent = text; get('status').hidden = !text; }
-  function current() { return session?.items[session.position]; }
+  function current(state = session) {
+    const selected = state?.selection, range = selected?.queueRange;
+    const item = state?.items?.[state.position];
+    return range && state.position >= range[0] && state.position <= range[1] && !item?.font ? selected : item;
+  }
   function selectedEdits(all = false) {
     return session.content?.[all ? 'allEdits' : 'edits'] || (all ? session.items : session.provider.matchingItems?.(current(), session.context, session.items) || [current()])
       .flatMap(item => item?.options.find(value => value.id === session.choices.get(item.id))?.edits || []);
@@ -343,25 +360,21 @@ if (typeof module === 'object' && module.exports) {
     editor.bindReviewSuggestions(provide, () => session?.context.editor === editor && valid() ? session : null);
   }
   function paintRevision(editor, model, key, edits, decorations = []) {
-    const toolbox = window.PdfSelectionDiff;
+    const documentModel = editor.document, diff = window.PdfSelectionDiff;
     revisionMarks.updateSource(editor, key, () => [...edits.flatMap(edit => {
       if (edit.options) return [edit];
-      let offset = edit.start;
-      return toolbox.textDiff(model.getValueInRange(toolbox.rangeAt(model, edit.start, edit.end)), edit.text, true).parts.flatMap(part => {
-        const start = offset;
-        offset += part.html.length;
-        return part.changed ? [{ start, end: offset, text: part.pdf }] : [];
-      });
+      return diff.textDiff(model.getValueInRange(documentModel.rangeAt(edit.start, edit.end)), edit.text, true).parts
+        .flatMap(part => part.changed ? [{ start: edit.start + part.start, end: edit.start + part.end, text: part.pdf }] : []);
     }).map(edit => ({
-      range: toolbox.rangeAt(model, edit.start, edit.end),
+      range: documentModel.rangeAt(edit.start, edit.end),
       options: edit.options || { description: 'Revision preview', stickiness: 1, showIfCollapsed: true,
         inlineClassName: edit.end > edit.start ? 'mew-review-current' : undefined,
         after: edit.text ? { content: edit.text, inlineClassName: 'mew-review-proposed', cursorStops: 0 } : undefined }
     })), ...decorations]);
   }
   function valid() {
-    return session && !session.stale && session.context.editor.getModel() === session.context.model
-      && (session.context.version !== undefined ? session.context.model.getVersionId?.() === session.context.version : session.context.model.getValue() === session.context.source)
+    return session && !session.stale && session.context.editor.document === session.context.documentModel
+      && session.context.snapshot === session.context.documentModel.snapshot
       && (!session.provider.isCurrent || session.provider.isCurrent(session.context));
   }
   function validateCandidates(result, previous) {
@@ -375,7 +388,7 @@ if (typeof module === 'object' && module.exports) {
         options.add(value.id);
       }
     }
-    return { items, choices };
+    return { items, choices, selection: result.selection };
   }
   function toggle(provider, enabled) {
     if (!provider?.setEnabled || provider.available?.() === false) return;
@@ -447,8 +460,8 @@ if (typeof module === 'object' && module.exports) {
   function refreshAfterEdit(saved, priority = false) {
     if (saved.refreshTask) return saved.refreshTask;
     if (session !== saved || !saved.manualPending || saved.context.editor.getModel() !== saved.context.model || saved.provider.available?.(saved.context.editor) === false) return Promise.resolve();
-    const request = ++generation, source = saved.context.model.getValue(), version = saved.context.model.getVersionId?.();
-    const context = { ...saved.context, source, version, request: { side: saved.context.request?.side } };
+    const request = ++generation, snapshot = saved.context.documentModel.snapshot, { source, version } = snapshot;
+    const context = { ...saved.context, source, version, snapshot, request: { side: saved.context.request?.side } };
     let resolveReady;
     const task = saved.refreshTask = new Promise(resolve => { resolveReady = resolve; });
     const ready = () => {
@@ -458,7 +471,7 @@ if (typeof module === 'object' && module.exports) {
     const accept = result => {
       if (session !== saved || request !== generation || saved.context.model.getValue() !== source
         || saved.context.model.getVersionId?.() !== version || (saved.provider.isCurrent && !saved.provider.isCurrent(context))) return false;
-      const { items, choices } = validateCandidates(result, saved.choices);
+      const { items, choices, selection } = validateCandidates(result, saved.choices);
       const selectedId = !saved.stale && saved.items[saved.position]?.id;
       let found = selectedId ? items.findIndex(item => item.id === selectedId) : -1;
       if (found < 0) found = items.findIndex(item => {
@@ -466,7 +479,7 @@ if (typeof module === 'object' && module.exports) {
         return range && (saved.context.model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }) > saved.resumeOffset
           || saved.context.model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn }) >= saved.resumeOffset);
       });
-      Object.assign(saved, { items, choices, position: found < 0 ? items.length : found,
+      Object.assign(saved, { items, choices, selection, position: found < 0 ? items.length : found,
         context, stale: false, manualPending: false, partial: !!result.partial });
       render(true);
       return true;
@@ -504,9 +517,10 @@ if (typeof module === 'object' && module.exports) {
     get('save').disabled = !window.readerMonaco?.save || !canApply;
     get('save').textContent = session?.manualPending ? '更新中....' : '替换&保存';
     const blocked = !currentVersion || !!session?.applying;
-    get('prev').disabled = blocked || session.position <= 0;
-    get('next').disabled = blocked || session.position >= session.items.length - 1;
-    get('position').textContent = session ? `${Math.min(session.position + 1, session.items.length)} / ${session.items.length}${session.partial ? '+' : ''}` : '';
+    const range = current()?.queueRange || [session?.position ?? 0, session?.position ?? 0];
+    get('prev').disabled = blocked || (session?.position ?? 0) <= 0;
+    get('next').disabled = blocked || (session?.position ?? 0) >= session.items.length - 1;
+    get('position').textContent = session ? `${range[0] === range[1] ? Math.min(range[0] + 1, session.items.length) : `${range[0] + 1}–${range[1] + 1}`} / ${session.items.length}${session.partial ? '+' : ''}` : '';
   }
   function subscribe(target, event, callback) {
     const listener = target[event]?.(callback);
@@ -530,8 +544,9 @@ if (typeof module === 'object' && module.exports) {
     bindSuggestions(target);
     if (provider.isEnabled?.() === false) { message('请先在菜单中启用此功能。'); place(); return; }
     const request = ++generation, controller = lastRequest.controller = new AbortController();
-    const model = target.getModel(), source = model.getValue(), version = model.getVersionId?.();
-    const context = { ...requestData?.snapshot?.context, editor: target, model, source, version, signal: controller.signal, toolbox: window.PdfSelectionDiff, request: requestData };
+    const model = target.getModel(), snapshot = target.document.snapshot, { source, version } = snapshot;
+    const context = { ...requestData?.snapshot?.context, editor: target, model, source, version,
+      signal: controller.signal, documentModel: target.document, snapshot, request: requestData };
     subscribe(target, 'onDidChangeModel', () => close());
     subscribe(target, 'onDidDispose', () => close(false, false));
     subscribe(target, 'onDidChangeModelContent', event => {
@@ -550,14 +565,14 @@ if (typeof module === 'object' && module.exports) {
     try {
       const snapshot = requestData?.snapshot;
       const result = snapshot?.context.model === model && snapshot.context.source === source && snapshot.context.version === version
-        ? snapshot.items : provider.locator ? await provider.locator.reviewItems(context) : await provider.provide(context);
+        ? snapshot : provider.locator ? await provider.locator.reviewItems(context) : await provider.provide(context);
       if (request !== generation || providers.get(id) !== provider) return;
       if (target.getModel() !== model || model.getValue() !== source || model.getVersionId?.() !== version
         || (provider.isCurrent && !provider.isCurrent(context))) { stale(); return; }
-      const { items, choices } = validateCandidates(result, snapshot?.choices);
+      const { items, choices, selection } = validateCandidates(result, snapshot?.choices);
       let found = items.findIndex(item => item.id === focusId);
-      if (found < 0) found = provider.focusIndex?.(items, requestData) ?? -1;
-      Object.assign(session, { items,
+      if (selection && !requestData?.candidateId) found = selection.queueRange[0];
+      Object.assign(session, { items, selection,
         position: found >= 0 ? found : Math.max(0, Math.min(fallbackPosition, items.length - 1)),
         choices, partial: !!(result.partial || snapshot?.partial) });
       render(!!requestData);
@@ -572,7 +587,6 @@ if (typeof module === 'object' && module.exports) {
     const item = current(), { editor, model, source, version } = session.context;
     if (session.stale) {
       revisionMarks.clearMarks();
-      session.context.highlightedItems = item ? [item] : [];
     }
     panel.hidden = false;
     session.content = session.provider.content?.(session, item) || {};
@@ -625,8 +639,8 @@ if (typeof module === 'object' && module.exports) {
   }
   function showHover(provider, context, item, items, source = { start: item.sourceStart, end: item.sourceEnd }, focus = false) {
     const content = provider.content({ context, items }, item);
-    const hover = items.filter(value => value === item || value.font
-      && value.sourceStart < source.end && value.sourceEnd > source.start)
+    const hover = [item, ...items.filter(value => value !== item && value.font
+      && value.sourceStart < source.end && value.sourceEnd > source.start)]
       .map(value => hoverContent(provider, context, value, items));
     context.editor.showReviewHover(content.range, hover, focus);
   }
@@ -663,10 +677,10 @@ if (typeof module === 'object' && module.exports) {
         && source.start === previousSource.start && source.end === previousSource.end;
       session.context.request = { ...session.context.request, ...request, side: session.context.request?.side };
       if (sameInteraction && (sameSelection || session.provider.containsSelection?.(current(), request))) { place(target); return; }
-      const at = session.items.findIndex(item => item.id === focusId);
+      const at = sameSelection && session.selection || request?.candidateId ? session.items.findIndex(item => item.id === focusId) : -1;
       if (at >= 0) { if (at !== session.position) { session.position = at; render(true); } else place(target); return; }
       // A broader selected passage can contain the current character candidate.
-      if (session.provider.containsSelection?.(current(), request)) { place(target); return; }
+      if (sameSelection && session.selection && session.provider.containsSelection?.(current(), request)) { place(target); return; }
     }
     if (lastRequest?.controller && lastRequest.id === id && lastRequest.editor === target && lastRequest.focusId === focusId) return;
     return open(id, target, focusId, 0, request);
@@ -678,7 +692,7 @@ if (typeof module === 'object' && module.exports) {
       const data = saved.provider.preview ? await saved.provider.preview(saved, get('file').checked)
         : { before: source, after: source, language: model.getLanguageId() };
       if (!data || session !== saved || !valid()) return;
-      const edits = saved.provider.preview ? [] : window.PdfSelectionDiff.validateEdits(source, selectedEdits(get('file').checked));
+      const edits = saved.provider.preview ? [] : saved.context.documentModel.validateEdits(selectedEdits(get('file').checked));
       await saved.context.editor.previewReview({ ...data, edits });
     } catch (error) { if (session === saved) message(error.message); }
   }
@@ -692,7 +706,7 @@ if (typeof module === 'object' && module.exports) {
     saved.applying = true; controls();
     try {
       // Providers receive candidate data; session lifecycle remains owned here.
-      const result = await saved.provider.apply({ ...saved, context: { ...saved.context } }, all);
+      const result = await saved.provider.apply({ ...saved, item: current(saved), context: { ...saved.context } }, all);
       if (session !== saved) return true;
       if (result.offset !== undefined) {
         saved.resumeOffset = result.offset; saved.stale = saved.manualPending = true;
@@ -704,9 +718,9 @@ if (typeof module === 'object' && module.exports) {
         await refreshAfterEdit(saved, result.priority);
         return true;
       }
+      const snapshot = saved.context.documentModel.snapshot;
       Object.assign(saved, { ...validateCandidates(result, saved.choices),
-        position: result.position, context: { ...saved.context,
-          source: model.getValue(), version: model.getVersionId?.(), ...result.context } });
+        position: result.position, context: { ...saved.context, ...snapshot, snapshot, ...result.context } });
       if (saved.context.request) saved.context.request = { ...saved.context.request, snapshot: null };
       if (!valid()) { stale(); return; }
       render();
@@ -836,6 +850,7 @@ if (typeof module === 'object' && module.exports) {
   });
   new ResizeObserver(queuePlace).observe(panel);
   window.addEventListener('resize', queuePlace);
+  document.fonts?.addEventListener('loadingdone', queuePlace);
   window.addEventListener('storage', event => {
     if ((event.key === previewKey || event.key === null) && valid()) render(true);
   });

@@ -43,10 +43,7 @@ async function restoreSession() {
     if (saved?.version !== 1 || !Array.isArray(saved.documents)) return;
     for (const entry of saved.documents) {
       if (typeof entry.path !== 'string' || !entry.path || state.docs.has(entry.path)) continue;
-      const options = {
-        read: () => api(`/api/file?path=${encodeURIComponent(entry.path)}`),
-        write: snapshot => postJson('/api/save', { path: entry.path, ...snapshot })
-      };
+      const options = documentOptions(entry.path);
       const hasDraft = typeof entry.content === 'string' && typeof entry.savedContent === 'string';
       let d;
       try { d = await DocumentModel.load(options); }
@@ -58,11 +55,11 @@ async function restoreSession() {
       if (hasDraft && d.content !== entry.content) {
         if (d.savedContent !== entry.savedContent) {
           // Keep the original disk version so saving still detects the conflict.
-          d.savedContent = entry.savedContent;
-          d.mtime = entry.mtime;
+          d.update(d.content, { text: entry.savedContent, mtime: entry.mtime });
           notify(`${entry.path} 在暂存后已被外部修改；已保留暂存内容，保存时将检查冲突`);
         }
         d.update(entry.content);
+        d.model.setValue(d.content);
       }
       Object.assign(d, { path: entry.path, viewState: entry.viewState });
       state.docs.set(d.path, d);
@@ -106,12 +103,38 @@ function handleWorkbenchChord(event) {
   clearTimeout(workbenchChordTimer);
   workbenchChordTimer = setTimeout(() => { workbenchChordPending = false; }, 2000);
 }
-const syncSession = (() => {
+let syncSession = (() => {
   const value = new URLSearchParams(location.search).get('readerSession') || '';
   return /^[\w-]{1,128}$/.test(value) ? value : '';
 })();
 let syncChannel = null;
 let combining = false;
+
+async function viewPdf() {
+  if (!syncSession) {
+    syncSession = crypto.randomUUID();
+    const url = new URL(location.href);
+    url.searchParams.set('readerSession', syncSession);
+    history.replaceState(null, '', url);
+    startReaderSync();
+  }
+  window.name = `mew-editor-${syncSession}`;
+  const name = `mew-reader-${syncSession}`;
+  if (window.opener && !window.opener.closed && window.opener.ReaderUI) window.opener.name = name;
+  const popup = window.open('', name);
+  if (!popup) return notify('浏览器阻止了 PDF 窗口，请允许此站点打开弹出窗口');
+  popup.focus();
+  if (popup.location.href !== 'about:blank') return;
+  const url = new URL('reader.html', location.href);
+  url.searchParams.set('view', 'reader');
+  url.searchParams.set('sync', syncSession);
+  try {
+    const target = await api(`/api/reader/locate?path=${encodeURIComponent(state.path)}`);
+    url.searchParams.set('volume', target.volume);
+    url.searchParams.set('page', target.page);
+  } catch { /* The reader falls back to its remembered page. */ }
+  if (!popup.closed) popup.location.replace(url.href);
+}
 
 async function saveAndCloseForReader(requestId) {
   if (combining) return;
@@ -228,26 +251,22 @@ async function saveAs() {
     }
     const wasActive = doc() === d;
     const viewState = wasActive ? editor.saveViewState() : d.viewState;
+    const replacement = new DocumentModel({ ...documentOptions(data.path), text: d.content, mtime: data.mtime, editable: d.editable });
+    replacement.update(d.content, { text: snapshot, mtime: data.mtime });
+    replacement.viewState = viewState;
     state.docs.delete(oldPath);
     clearTimeout(externalCheckTimers.get(oldPath));
     externalCheckTimers.delete(oldPath);
     d.reloadRevision += 1;
-    d.path = data.path;
-    d.savedContent = snapshot;
-    d.mtime = data.mtime;
-    d.read = () => api(`/api/file?path=${encodeURIComponent(d.path)}`);
-    d.write = value => postJson('/api/save', { path: d.path, ...value });
-    if (wasActive) editor.setModel(null);
-    d.model?.dispose();
-    d.model = null;
-    d.viewState = viewState;
-    state.docs.set(d.path, d);
+    if (wasActive) source.setDocument(null);
+    d.dispose();
+    state.docs.set(replacement.path, replacement);
     if (wasActive) {
-      state.path = d.path;
-      switchDoc(d.path);
+      state.path = replacement.path;
+      switchDoc(replacement.path);
     } else renderTabs();
     ui.tree.scheduleRefresh();
-    notify(`Saved as ${d.path}${d.dirty ? '; newer edits remain unsaved' : ''}`);
+    notify(`Saved as ${replacement.path}${replacement.dirty ? '; newer edits remain unsaved' : ''}`);
   } catch (error) { notify(error.message); }
 }
 async function openFile(rel) {
@@ -259,15 +278,12 @@ async function openFile(rel) {
   try {
     let loading = pendingOpens.get(rel);
     if (!loading) {
-      let canonicalPath = rel;
       loading = DocumentModel.load({
         read: async () => {
-          const data = await api(`/api/file?path=${encodeURIComponent(canonicalPath)}`);
-          canonicalPath = data.path;
-          return data;
-        },
-        write: snapshot => postJson("/api/save", { path: canonicalPath, ...snapshot })
-      }).then(d => Object.assign(d, { path: canonicalPath }));
+          const data = await api(`/api/file?path=${encodeURIComponent(rel)}`);
+          return { ...data, ...documentOptions(data.path) };
+        }
+      });
       pendingOpens.set(rel, loading);
       loading.finally(() => {
         if (pendingOpens.get(rel) === loading) pendingOpens.delete(rel);
@@ -385,7 +401,10 @@ function scheduleExternalUpdate(path) {
 }
 function connectFileEvents() {
   const handleChange = change => {
-    if (change.event === "ready") return;
+    if (change.event === "ready" || !change.path) {
+      for (const path of state.docs.keys()) scheduleExternalUpdate(path);
+      checkCssUpdate();
+    }
     if (change.path === "mewde.css") checkCssUpdate();
     if (state.docs.has(change.path)) scheduleExternalUpdate(change.path);
     if (change.event === "change" && change.path) return;
@@ -409,23 +428,19 @@ async function checkCssUpdate() {
 }
 // Each opened file owns one Monaco model and view state. All commands address
 // this same document registry; ui.js owns its visual representation.
-function modelFor(d) {
-  if (!d.model) {
-    d.model = source.createModel({
-      text: d.content,
-      language: languageForPath(monaco, d.path),
-      uri: monaco.Uri.from({ scheme: 'mew', path: '/' + d.path }),
-      onChange: model => {
-        const wasDirty = d.dirty;
-        d.update(d.textFromEditor(model.getValue()));
-        const active = d === doc();
-        if (wasDirty !== d.dirty) { if (active) markDirty(); else renderTabs(); }
-        else scheduleSessionBackup();
-        if (active) scheduleEditorRefresh();
-      }
-    });
-  }
-  return d.model;
+function documentOptions(path) {
+  return {
+    path, api: monaco, language: languageForPath(monaco, path),
+    uri: monaco.Uri.from({ scheme: 'mew', path: '/' + path }),
+    read: () => api(`/api/file?path=${encodeURIComponent(path)}`),
+    write: value => postJson('/api/save', { path, ...value }),
+    onChange: (d, wasDirty) => {
+      const active = d === doc();
+      if (wasDirty !== d.dirty) { if (active) markDirty(); else renderTabs(); }
+      else scheduleSessionBackup();
+      if (active) scheduleEditorRefresh();
+    }
+  };
 }
 function saveEditorView() {
   const d = doc();
@@ -447,7 +462,7 @@ function switchDoc(path) {
   const d = state.docs.get(path);
   if (!d) return;
   state.path = path;
-  editor.setModel(modelFor(d));
+  source.setDocument(d);
   const language = d.model.getLanguageId();
   editor.updateOptions({
     readOnly: !d.editable,
@@ -506,11 +521,11 @@ async function closeDocs(paths) {
         }
       }
       if (state.docs.get(path) !== d) continue;
-      if (doc() === d) { editor.setModel(null); state.path = ''; }
+      if (doc() === d) { source.setDocument(null); state.path = ''; }
       state.docs.delete(path);
       clearTimeout(externalCheckTimers.get(path));
       externalCheckTimers.delete(path);
-      d.model?.dispose();
+      d.dispose();
     }
     if (!doc()) {
       const i = order.indexOf(activePath);
@@ -520,7 +535,7 @@ async function closeDocs(paths) {
       if (!next) next = state.docs.keys().next().value; 
       if (next) switchDoc(next);
       else {
-        editor.setModel(null);
+        source.setDocument(null);
         ui.clearPreview();
         ui.tree.setActive();
       }
@@ -543,6 +558,11 @@ async function initMonaco(api) {
   });
   tagEditor = new tagPanel.TagEditor(source);
   editor = source.editor;
+  editor.addAction({
+    id: 'mew.openPdf', label: '查看PDF',
+    contextMenuGroupId: 'navigation', contextMenuOrder: 1,
+    run: () => viewPdf().catch(error => notify(error.message))
+  });
   editor.onDidChangeCursorPosition(event => {
     ui.setPosition(event.position.lineNumber, event.position.column);
     scheduleSessionBackup();
