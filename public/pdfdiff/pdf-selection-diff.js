@@ -143,16 +143,16 @@ function localTextDiff(left, right, details = false, limit = Infinity, equal = (
     const score = ++distance, row = new Int32Array(2 * score + 1).fill(-1);
     const trace = details ? new Uint8Array(row.length) : null;
     for (let k = Math.max(-score, -m); k <= Math.min(score, n); k++) {
-      const at = k + score - 1;
+      // On this diagonal y = x - k, so one stopping point covers both sequence bounds.
+      const at = k + score - 1, end = Math.min(n, m + k);
       const replace = previous[at], remove = previous[at - 1], insert = previous[at + 1];
-      let x = substitutions && replace >= 0 && replace < n && replace - k >= 0 && replace - k < m
-        && !mixedWhitespace(a[replace], b[replace - k]) ? replace + 1 : -1, move = 0;
       // At equal cost, retain the insertion/deletion path and its exact character matches.
-      if (remove >= 0 && remove < n && remove + 1 >= x) { x = remove + 1; move = 1; }
-      if (insert >= 0 && insert - k - 1 < m && insert >= x) { x = insert; move = 2; }
+      let x = remove >= 0 && remove < n ? remove + 1 : -1, move = 1;
+      if (insert >= 0 && insert >= x && insert <= end) { x = insert; move = 2; }
+      if (substitutions && replace >= 0 && replace >= x && replace < end
+        && !mixedWhitespace(a[replace], b[replace - k])) { x = replace + 1; move = 0; }
       if (x < 0) continue;
-      let y = x - k;
-      while (x < n && y < m && equal(a[x], b[y])) { x++; y++; }
+      while (x < end && equal(a[x], b[x - k])) x++;
       row[k + score] = x;
       if (trace) trace[k + score] = move;
     }

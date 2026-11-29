@@ -328,9 +328,9 @@ class PdfConnections {
       pdfStop += begin;
       const pdfLine = lineStart(page.raw, pdf.starts[pdfStart]);
       const pdfLead = Math.max(begin, lowerBound(pdf.starts, pdfLine));
-      const htmlLead = lowerBound(html.starts, lineStart(this.raw, html.starts[htmlStart]));
-      const lead = pdfStart > pdfLead && pdfStart - pdfLead <= 32 && htmlStart - htmlLead <= 32
-        ? html.text.slice(htmlLead, htmlStart) : '';
+      const htmlLead = pdfStart > pdfLead && pdfStart - pdfLead <= 32
+        ? lowerBound(html.starts, lineStart(this.raw, html.starts[htmlStart])) : htmlStart;
+      const lead = htmlStart - htmlLead <= 32 ? html.text.slice(htmlLead, htmlStart) : '';
       if ((/\p{L}/u.test(lead) || /\p{N}/u.test(lead) && !/\p{L}/u.test(pdf.text.slice(pdfLead, pdfStart)))
         && !/[\r\n]/.test(page.raw.slice(pdf.starts[pdfStart], pdf.ends[pdfStart]) + this.raw.slice(html.starts[htmlStart], html.ends[htmlStart])))
         [pdfStart, htmlStart] = [pdfLead, htmlLead];
@@ -388,13 +388,15 @@ class PdfConnections {
         for (const item of this.targetConnections(page, false)
           .filter(pair => !pair.recovered && pair.targetStart < previous.targetStart && pair.targetEnd <= stop)
           .sort((a, b) => a.start - b.start)) {
-          if (item.start <= start) start = Math.max(start, item.end);
+          if (item.start > start) break;
+          start = Math.max(start, item.end);
         }
       }
       if (this.raw.length - start <= 2048 && significantText(this.raw.slice(start)))
         this.remember(start, this.raw.trimEnd().length, page, previous.targetEnd, page.raw.trimEnd().length, { recover });
     }
-    const pages = blocks || multiPage || partial ? page.pages || (blocks && [{ start: 0, end: pageEnd, breaks: page.breaks }]) : null;
+    const pages = blocks ? page.pages || [{ start: 0, end: pageEnd, breaks: page.breaks }]
+      : (multiPage || partial) && page.pages;
     this.#recoverPageGaps(page, pages, sourceBegin);
     const ranges = state.ranges || noConnections;
     Object.assign(state, { prepared: true, preparedRanges: ranges,
@@ -444,15 +446,16 @@ class PdfConnections {
         for (const bodyStart of space > 0 ? [line.index, line.index + space] : [line.index]) {
           const needle = normalized(this.raw.slice(bodyStart, end)).text.replace(/[\s\-\u00ad\u2010\u2011]/gu, '');
           if (needle.length < 8 || !/\p{L}.*\p{L}.*\p{L}/u.test(needle)) continue;
+          const startsWithLetter = /^\p{L}/u.test(needle);
           let hit, best = Math.min(3, Math.floor(needle.length / 4));
           for (const stop of stops) {
             const suffix = stop.length - needle.length;
             const exact = suffix >= 0 && stop.view.text.startsWith(needle, suffix);
             const i = exact ? suffix : bodyStart > line.index ? stop.body : -1;
-            if (i < 0) continue;
             const at = stop.view.starts[i];
+            if (i < 0 || startsWithLetter && /\p{L}/u.test(page.raw[at - 1] || '')) continue;
             const distance = exact ? 0 : textDiff(needle, stop.view.text.slice(i, stop.length), false, best).distance;
-            if (distance > best || /^\p{L}/u.test(needle) && /\p{L}/u.test(page.raw[at - 1] || '')) continue;
+            if (distance > best) continue;
             hit = hit === undefined || distance < best ? { stop, at, start: line.index, end, bodyStart } : null;
             best = distance;
             if (best === 0 && hit === null) break;
@@ -840,16 +843,14 @@ class PdfConnections {
         if (hit) found.push({ at, start: lowerBound(haystack.starts, hit.start),
           end: lowerBound(haystack.starts, hit.end), ...(blocks && { context: hit.score }), ...(blocks && !align && scope) });
       }
-      const only = blocks && found.length === first + 1 && found[first];
-      if (only) {
+      if (blocks && found.length === first + 1) {
+        const only = found[first];
         query[0] = shortContext && only.context !== undefined
           ? passage.slice(begin, stop).trim() : passage.slice(only.at, only.at + sample);
         if (findMatches(page, query, pdf, { anchors: true }).length > 1) found.pop();
       }
-      if (!align || !found.length) continue;
-
       let range;
-      for (let i = 0, count = found.length - Number(!blocks); i < count;) {
+      for (let i = 0, count = align ? found.length - Number(!blocks) : 0; i < count;) {
         const anchor = found[i++], following = found[i] ?? anchor;
         const extraGap = following.start - anchor.start - (following.at - anchor.at);
         let nextIndex = i;
