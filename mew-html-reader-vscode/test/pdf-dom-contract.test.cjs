@@ -3,6 +3,24 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
+test("PDF clicks retry focus without a webview blur while wheel events stay deduplicated", () => {
+  const script = fs.readFileSync(path.join(__dirname, "..", "reader-pdf.js"), "utf8");
+  const listeners = {}, messages = [];
+  require("node:vm").runInNewContext(script.slice(script.indexOf("const vscode ="), script.indexOf("const config =")), {
+    acquireVsCodeApi: () => ({ postMessage: message => messages.push(message.type) }),
+    window: { addEventListener: (type, handler) => { listeners[type] = handler; } }
+  });
+  const fire = type => listeners[type]({ type, isTrusted: true });
+  fire("pointerdown");
+  fire("wheel");
+  fire("pointerdown");
+  assert.deepEqual(messages, ["focusPdf", "focusPdf"]);
+  fire("blur");
+  fire("wheel");
+  fire("wheel");
+  assert.equal(messages.length, 3);
+});
+
 test("PDF.js viewer container and viewer are div elements", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "extension.cjs"), "utf8");
   assert.match(source, /<div id="stage" lang="und"><div id="viewer" class="pdfViewer"><\/div><\/div>/);

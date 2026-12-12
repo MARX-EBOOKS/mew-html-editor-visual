@@ -723,7 +723,7 @@ async function openDifference({ editor, model: expectedModel, pdf, ...request })
   if (nativeEditor && item && (request.side === 'html' || request.notice.missing))
     host.showHover(review, context, item, prepared.items, source);
   if (nativeEditor && request.side === 'html') {
-    if (!request.userSelection) return;
+    if (!request.userSelection || (item && editor.splitView)) return;
     request.side = 'pdf';
   }
   if (!item) return host.showNotice({ title: 'PDF 文字差异', message: '文字不一致', anchor: request.anchor,

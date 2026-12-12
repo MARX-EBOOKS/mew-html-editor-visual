@@ -89,6 +89,7 @@ if (typeof module === 'object' && module.exports) {
           return vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview: false });
         }
         if (message.type === 'reviewSelection') {
+          if (focusRevision !== reader.focusRevision) return;
           for (const editor of editors()) {
             const selections = message.selections.map(value => new vscode.Selection(
               new vscode.Position((value.selectionStartLineNumber ?? value.startLineNumber) - 1, (value.selectionStartColumn ?? value.startColumn) - 1),
@@ -375,6 +376,8 @@ if (typeof module === 'object' && module.exports) {
     for (const name of ["onDidChangeCursorSelection", "onDidChangeModel", "onDidChangeModelContent"]) {
       const subscription = editor[name]?.(event => {
         if (name !== "onDidChangeCursorSelection") { read(event); return; }
+        // The source can echo our selection before the PDF drag ends.
+        if (event?.userSelection === false && status.mode === "pdf-selection" && !document.getSelection()?.isCollapsed) return;
         if (event?.userSelection) ++interactionId;
         lastInteraction = performance.now();
         read(event);
@@ -551,7 +554,7 @@ if (typeof module === 'object' && module.exports) {
         : { start: chunk.start, end: chunk.end };
       if (!range) continue;
       const result = nativeBoxes(chunk.div, [], [{ range, difference, source: hit && { index, start: hit.start, end: hit.end } }]);
-      paint(chunk.div, result.boxes, result.notices, missing ? 'pdf' : undefined);
+      paint(chunk.div, result.boxes, result.notices, 'pdf');
     }
     report("idle", { mode: "pdf-selection", differences: difference ? [difference] : [] });
     if (!hit) return; // An ambiguous match must not move the editor selection.

@@ -17,7 +17,7 @@ function fixture() {
   const document = { uri: 'source.html', version: 1 };
   const editor = { document, viewColumn: 2, selection: { ...range, isEmpty: true, active: {} } };
   const panel = {
-    active: true,
+    active: true, viewColumn: 4,
     reveal() { panel.active = true; calls.push('pdf'); },
     onDidDispose() {},
     webview: {
@@ -32,7 +32,10 @@ function fixture() {
     async publish() {}, async snapshot() { return { layout: { sourceViewColumn: 2 } }; }
   };
   const vscode = {
-    Selection: class { constructor(start, end) { this.start = start; this.end = end; } },
+    Selection: class {
+      constructor(anchor, active) { this.anchor = anchor; this.active = active; }
+      isEqual(other) { return this.anchor === other.anchor && this.active === other.active; }
+    },
     Hover: class { constructor(contents, range) { this.contents = contents; this.range = range; } },
     MarkdownString: class { constructor(value) { this.value = value; } },
     CodeActionKind: { QuickFix: 'quickfix' },
@@ -62,7 +65,9 @@ function fixture() {
   vm.runInNewContext(fs.readFileSync(require.resolve('../pdfdiff/replacement-review.js'), 'utf8'), {
     module, require: name => name === 'vscode' ? vscode : require('../reader-core.cjs')
   });
-  module.exports.attach(reader, panel, source, async () => { calls.push('window'); });
+  reader.pdfSource = source;
+  module.exports.register(reader);
+  module.exports.attach(reader, panel, source);
   return { reader, panel, source, editor, vscode, calls, messages, hoverProvider,
     receive: message => listeners.message(message),
     hover: focus => listeners.message({ type: 'reviewHover', uri: 'source.html', version: 1, range: {}, hover: ['PDF:'], focus }),
@@ -78,12 +83,56 @@ test('HTML handoff shows its hover; PDF handoff focuses before dispatching popup
   assert.equal(f.calls[2][1].focus, 'autoFocusImmediately');
   f.calls.length = 0;
   f.panel.webview.postMessage = async message => {
-    assert.deepEqual(f.calls, ['pdf', 'window']); f.messages.push(message); return true;
+    assert.deepEqual(f.calls, ['pdf']); f.messages.push(message); return true;
   };
   await f.pdf(false);
   assert.equal(f.messages.at(-1).type, 'reviewSourceAction');
   f.hover(false); await tick();
-  assert.deepEqual(f.calls, ['pdf', 'window'], 'background hover cannot refocus HTML');
+  assert.deepEqual(f.calls, ['pdf'], 'background hover cannot refocus HTML');
+});
+
+test('查看HTML uses the whole PDF passage even while the editor reports the previous selection', async () => {
+  const f = fixture();
+  const passage = { start: 10, end: 30, contains: p => p >= 10 && p <= 30,
+    intersection: other => other.end < 10 ? undefined : passage };
+  f.source.range = () => passage;
+  f.editor.selection = { start: 1, end: 4, active: 4 };
+  f.receive({ type: 'reviewHover', uri: 'source.html', version: 1, focus: true, range: {}, hover: ['PDF: before DIFF after'] });
+  await tick();
+  assert.equal(f.editor.selection.active, 10);
+  assert.equal(f.calls.at(-1)[0], 'editor.action.showHover');
+  f.selection(f.vscode.TextEditorSelectionChangeKind.Command);
+  const hover = f.hoverProvider.provideHover(f.editor.document, 10);
+  assert.equal(hover.contents[0].value, 'PDF: before DIFF after');
+  assert.equal(hover.range, passage);
+  f.editor.selection = new f.vscode.Selection(10, 30);
+  f.hover(true); await tick();
+  assert.equal(f.editor.selection.active, 10);
+  assert.equal(f.editor.selection.anchor, 30);
+  Object.assign(f.editor.selection, passage);
+  f.selection(f.vscode.TextEditorSelectionChangeKind.Keyboard);
+  assert.equal(f.hoverProvider.provideHover(f.editor.document, 10), undefined);
+});
+
+test('hidden PDF is revealed in its own group without focusing the active source window', async () => {
+  const f = fixture();
+  f.panel.active = false;
+  f.panel.reveal = (...args) => f.calls.push(args);
+  await f.pdf(false);
+  assert.deepEqual(f.calls, [[4, false]]);
+  assert.equal(f.messages[0].type, 'reviewSourceAction');
+});
+
+test('a lingering hover can reopen a closed PDF only for the current source version', async () => {
+  const f = fixture();
+  f.reader.panel = null;
+  f.reader.open = () => f.calls.push('open');
+  await f.pdf(false);
+  await f.pdf(true);
+  f.editor.document.version++;
+  await f.pdf(false);
+  assert.deepEqual(f.calls, ['open']);
+  assert.equal(f.messages.length, 0);
 });
 
 test('pending HTML handoff cannot override a later PDF command', async () => {
@@ -93,7 +142,7 @@ test('pending HTML handoff cannot override a later PDF command', async () => {
   f.hover(true);
   await f.pdf(false);
   wait.resolve(); await tick();
-  assert.deepEqual(f.calls, ['pdf', 'window']);
+  assert.deepEqual(f.calls, ['pdf']);
 });
 
 test('pending PDF command cannot override a later HTML handoff', async () => {

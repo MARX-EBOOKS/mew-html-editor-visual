@@ -5,7 +5,7 @@ const vscode = acquireVsCodeApi();
 // A wheel can reach an inactive auxiliary window without focusing its webview.
 let pdfFocusRequested = false;
 function focusPdf(event) {
-  if (!event.isTrusted || pdfFocusRequested) return;
+  if (!event.isTrusted || (event.type === "wheel" && pdfFocusRequested)) return;
   pdfFocusRequested = true;
   vscode.postMessage({ type: "focusPdf" });
 }

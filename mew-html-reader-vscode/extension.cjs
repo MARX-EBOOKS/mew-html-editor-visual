@@ -247,6 +247,7 @@ class ReaderController {
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(PDF_PANEL_VIEW_TYPE, this, {
       supportsMultipleEditorsPerDocument: false, webviewOptions: { retainContextWhenHidden: true }
     }),
+      require("./pdfdiff/replacement-review.js").register(this),
       vscode.commands.registerCommand("mewReader.openPdf", () => this.open()),
       vscode.commands.registerCommand("mewReader.openPreviousPage", () => openSiblingFile(-1)),
       vscode.commands.registerCommand("mewReader.openNextPage", () => openSiblingFile(1)));
@@ -321,8 +322,7 @@ class ReaderController {
     const uri = activeFile()?.uri;
     if (!uri || !(await this.sync(uri, true))) return vscode.window.showInformationMessage("当前文件没有可用的对应 PDF，可继续使用标签插入功能。");
     if (this.panel && sameUri(this.panelPdfUri, this.current.volume.pdfUri)) {
-      this.panel.reveal(undefined, false);
-    await focusReaderWindow();
+      this.panel.reveal(this.panel.viewColumn, false);
     } else {
       const restored = findPdfTab(this.current.volume.pdfUri);
       if (restored) await revealReaderTab(restored);
@@ -418,7 +418,7 @@ class ReaderController {
     this.panelPdfUri = pdfUri ?? null;
     this.resolvingPdf = false;
     this.pdfSource = require("./pdfdiff/pdf-selection.js").attach(this, panel);
-    require("./pdfdiff/replacement-review.js").attach(this, panel, this.pdfSource, focusReaderWindow);
+    require("./pdfdiff/replacement-review.js").attach(this, panel, this.pdfSource);
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: pdfUri ? [this.context.extensionUri, vscode.Uri.joinPath(pdfUri, "..")] : [this.context.extensionUri]

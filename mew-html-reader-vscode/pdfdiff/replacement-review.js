@@ -2,7 +2,22 @@
 if (typeof module === 'object' && module.exports) {
   const vscode = require('vscode');
   const { sameUri, validateReviewEdits, reviewDecorationGroups } = require('../reader-core.cjs');
-  module.exports.attach = (reader, panel, source, focusPdf) => {
+  module.exports.register = reader => vscode.commands.registerCommand('mewReader:mew.pdf-difference', async request => {
+    const { panel, pdfSource } = reader;
+    if (!panel) {
+      const doc = vscode.window.activeTextEditor?.document;
+      if (!request.save && doc && doc.uri.toString(true) === request.model && doc.version === request.version)
+        return reader.open();
+      return;
+    }
+    const revision = request.save ? reader.focusRevision : ++reader.focusRevision;
+    await pdfSource.document({ uri: request.model, version: request.version });
+    if (reader.panel !== panel || (!request.save && revision !== reader.focusRevision)) return;
+    // The active window can still be the source window while reveal is pending.
+    if (!request.save) panel.reveal(panel.viewColumn, false);
+    await panel.webview.postMessage({ type: 'reviewSourceAction', action: 'mew.pdf-difference', request });
+  });
+  module.exports.attach = (reader, panel, source) => {
     const subscriptions = [], previews = new Map();
     let hovers = [], plans = null, popup = null, token = 0, disposed = false, preferenceWrite = Promise.resolve();
     let returningToSource = true;
@@ -79,18 +94,7 @@ if (typeof module === 'object' && module.exports) {
         item.range = range; item.insertText = after; item.sortText = '0000';
         item.filterText = before.slice(start, document.offsetAt(position)); item.detail = plan.label || 'PDF 对照替换'; return [item];
       })
-    }), vscode.commands.registerCommand('mewReader.reviewPlan', (id, index, action) => runPlan(id, index, action).catch(reader.report)),
-    vscode.commands.registerCommand('mewReader:mew.pdf-difference', async request => {
-      const revision = request?.save ? reader.focusRevision : ++reader.focusRevision;
-      await source.document({ uri: request?.model, version: request?.version });
-      if (disposed || reader.panel !== panel || (!request.save && revision !== reader.focusRevision)) return;
-      // Complete the handoff before the webview starts selection/popup work.
-      if (!request.save) {
-        panel.reveal(undefined, false); await focusPdf();
-        if (disposed || reader.panel !== panel || revision !== reader.focusRevision) return;
-      }
-      await panel.webview.postMessage({ type: 'reviewSourceAction', action: 'mew.pdf-difference', request });
-    }));
+    }), vscode.commands.registerCommand('mewReader.reviewPlan', (id, index, action) => runPlan(id, index, action).catch(reader.report)));
     subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => { returningToSource = true; }));
     subscriptions.push(vscode.window.onDidChangeTextEditorSelection(event => {
       const { document, selection } = event.textEditor;
@@ -139,9 +143,9 @@ if (typeof module === 'object' && module.exports) {
           if (focusRevision !== reader.focusRevision || (!message.focus && panel.active)) return;
           const column = message.focus ? source.editors()[0]?.viewColumn ?? (await source.snapshot())?.layout?.sourceViewColumn ?? vscode.ViewColumn.Active : null;
           if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision) return;
+          const selection = message.focus && new vscode.Selection(hit.end, hit.start);
           const editor = message.focus ? await vscode.window.showTextDocument(document, {
-            viewColumn: column,
-            selection: new vscode.Selection(hit.end, hit.start),
+            viewColumn: column, selection,
             preserveFocus: false, preview: false
           }) : vscode.window.activeTextEditor;
           if (!editor || editor.document !== document || !data) return;
@@ -150,12 +154,16 @@ if (typeof module === 'object' && module.exports) {
           // An explicit handoff is guarded by its revision, not that old state.
           if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision
             || (!message.focus && (panel.active || vscode.window.activeTextEditor !== editor))) return;
-          if (!hit.intersection(editor.selection)) return;
-          const range = hit.union(editor.selection);
-          popup = { uri: document.uri, version: document.version, range, markdown: data.map(hoverMarkdown) };
+          if (!message.focus && !hit.intersection(editor.selection)) return;
+          // showTextDocument can return before the source selection catches up.
+          if (selection && !selection.isEqual(editor.selection)) editor.selection = selection;
           await vscode.commands.executeCommand('editor.action.hideHover');
           if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision
             || (!message.focus && (panel.active || vscode.window.activeTextEditor !== editor))) return;
+          if (document.version !== message.version || (message.focus
+            ? !hit.contains(editor.selection.active) : !hit.intersection(editor.selection))) return;
+          const range = message.focus ? hit : hit.union(editor.selection);
+          popup = { uri: document.uri, version: document.version, range, markdown: data.map(hoverMarkdown) };
           return vscode.commands.executeCommand('editor.action.showHover', { focus: message.focus ? 'autoFocusImmediately' : 'noAutoFocus' });
         }
         if (message.type === 'reviewPreview') {
@@ -874,5 +882,4 @@ if (typeof module === 'object' && module.exports) {
   };
   updateMenu();
 })();
-
 }
