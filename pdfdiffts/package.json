@@ -1,0 +1,11 @@
+{
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "name": "pdfdiffts",
+  "private": true,
+  "scripts": {
+    "build": "npm run check && node build.mjs",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}

@@ -60,10 +60,10 @@ test('bounded PDF indexes retain physical page numbers and do not replace the wh
   assert.deepEqual(Array.from(bounded.pages, page => page.number), [2, 3]);
   assert.equal(await diff.indexDocument(pdf, [2, 3]), bounded, 'the page interval reuses its cached extraction');
   assert.equal(diff.getDocumentIndex(pdf), undefined);
-  diff.readPageFonts = async () => new Map();
   assert.equal(await diff.indexFonts(pdf, null, undefined, [2, 3]), bounded,
     'review font loading must use the same bounded page index as text candidates');
-  assert.deepEqual(reads, [2, 3, 2, 3]);
+  assert.deepEqual(reads, [2, 3], 'font loading reuses the pages read for text');
+  assert.ok(bounded.pages.every(page => page.parts[0].font), 'both bounded pages received font metadata');
   assert.equal(diff.getDocumentIndex(pdf), undefined, 'bounded review must not start a whole-volume extraction');
   const full = await diff.indexDocument(pdf);
   assert.deepEqual(Array.from(full.pages, page => page.number), [1, 2, 3, 4]);

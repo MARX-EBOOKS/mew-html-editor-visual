@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noUnusedLocals": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "newLine": "lf",
+    "removeComments": false,
+    "noEmitOnError": true,
+    "types": []
+  },
+  "include": ["*.ts"]
+}
