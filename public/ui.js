@@ -109,7 +109,7 @@
         persist();
       });
     }
-    window.addEventListener('mew-monaco-ready', ({ detail: { editor } }) => {
+    function bindMenu(editor) {
       for (const [index, name] of ['tree', 'preview'].entries()) {
         const toggle = byId(`${name}PaneToggle`);
         editor.addAction({
@@ -118,15 +118,16 @@
           run: () => setPaneOpen(name, !layout[`${name}Open`])
         });
       }
-    });
+    }
     byId('layoutReset').addEventListener('click', () => {
       Object.assign(layout, defaults);
       render();
       persist();
-      window.dispatchEvent(new Event('mew-tag-panel-reset'));
+      tagPanel?.reset();
     });
     new ResizeObserver(render).observe(main);
     render();
+    return { bindMenu, saved };
   }
 
   const tree = (() => {
@@ -296,43 +297,28 @@
     return { configure, refresh, scheduleRefresh, filter, setActive, collapse, reveal, creationDirectory };
   })();
 
-  async function mountTagPanel({ tags, attrs, storageKey, onTag, onAttr, onNavigate, onEditorScale }) {
-    byId('tagBar').innerHTML = [
-      ...tags.map((tag, index) => `<button class="tag" data-i="${index}" title="${escapeHtml(tag.title)}">${escapeHtml(tag.label)}</button>`),
-      '<span class="spacer"></span>',
-      ...attrs.map((attr, index) => `<button class="tag attrTag" data-attr="${index}" title="${escapeHtml(attr.title)}">${escapeHtml(attr.label)}</button>`),
-      '<span class="spacer"></span>',
-      `<button id="tagPrevFileBtn" class="tag attrTag tagFileNav" data-nav="-1" title="${t`上一文件 · 自动保存`}">←</button>`,
-      `<button id="tagNextFileBtn" class="tag attrTag tagFileNav" data-nav="1" title="${t`下一文件 · 自动保存`}">→</button>`
-    ].join('');
-    byId('tagBar').onclick = event => {
-      const tag = event.target.closest('button[data-i]');
-      const attr = event.target.closest('button[data-attr]');
-      const nav = event.target.closest('button[data-nav]');
-      if (tag) onTag(tags[Number(tag.dataset.i)]);
-      if (attr) onAttr(attrs[Number(attr.dataset.attr)]);
-      if (nav) onNavigate(Number(nav.dataset.nav));
-    };
-    let oldLayout = {};
-    try { oldLayout = JSON.parse(localStorage.getItem('mew-editor-layout-v1') || '{}'); } catch {}
+  async function mountTagPanel(source, onTag, onNavigate) {
+    layout.bindMenu(source.editor);
+    window.MewTagPanel.renderTools(byId('tagBar'), onTag, onNavigate);
     const readerLinked = new URLSearchParams(location.search).has('readerSession');
     let settingsLoaded = false;
-    const tagPanel = window.MewTagPanel.mount({
+    tagPanel = window.MewTagPanel.mount({
       content: '#tagBar',
       host: '.editorPane',
       keepFloatingInViewport: true,
-      storageKey,
-      initialEditorScale: oldLayout.editorScale,
-      initialTagScale: oldLayout.scale,
+      storageKey: 'mewMonacoTagPanel.v1',
+      initialEditorScale: layout.saved?.editorScale,
+      initialTagScale: layout.saved?.scale,
       setEditorScale(scale) {
         document.documentElement.style.setProperty('--editor-scale', scale);
-        onEditorScale(scale);
+        source.setScale(scale);
       },
       onScaleChange(patch) {
         if (settingsLoaded) fetch('/api/reader/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => notify(t`无法保存缩放设置`, true));
       },
       editorSelector: '#monacoEditor'
     });
+    tagPanel.bindMenu(source.editor);
     if (readerLinked) {
       try {
         const response = await fetch('/api/reader/settings');
@@ -394,12 +380,6 @@
   function toggleFullscreen() {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen();
-  }
-
-  function closeMenus(except) {
-    document.querySelectorAll('.menu[open]').forEach(menu => {
-      if (menu !== except) menu.open = false;
-    });
   }
 
   function askClose(document) {
@@ -519,15 +499,6 @@
       const tab = event.target.closest('[data-path]');
       if (tab) actions.activateDocument(tab.dataset.path);
     };
-    document.querySelectorAll('header details.menu').forEach(menu => {
-      menu.onclick = event => {
-        if (event.target.closest('button')) menu.open = false;
-      };
-      menu.addEventListener('keydown', event => {
-        if (event.key === 'Escape') { menu.open = false; menu.querySelector('summary').focus(); }
-      });
-    });
-    document.addEventListener('pointerdown', event => closeMenus(event.target.closest('.menu')));
     if (actions.submitChanges) {
       byId('newFileBtn').hidden = byId('saveAsBtn').hidden = true;
       byId('submitChangeBtn').hidden = byId('gitConfigBtn').hidden = false;
@@ -542,56 +513,27 @@
     const inline = header.querySelector('.inlineActions');
     if (!menu || !inline) return;
     const panel = menu.querySelector('.menuPanel');
-    const windowActions = [...panel.children];
     const optionalActions = [...header.children].filter(node =>
       (node.matches('button') && node.id !== 'findBtn') || node.matches('label') || node.id === 'replacementMenu');
-    const slots = optionalActions.map(node => {
-      const slot = document.createComment('header action');
-      node.before(slot);
-      return slot;
+    window.MewEditorCore.setupHeaderActions(header, optionalActions, () => {
+      if (panel.childElementCount) inline.append(...panel.children);
+      inline.hidden = false;
+      menu.hidden = true;
+      const right = header.getBoundingClientRect().left + header.clientWidth - parseFloat(getComputedStyle(header).paddingRight) + 1;
+      const fits = node => node.getBoundingClientRect().right <= right;
+      if (fits(inline)) {
+        menu.open = false;
+        return;
+      }
+      panel.append(...inline.children);
+      inline.hidden = true;
+      menu.hidden = false;
+      for (let i = optionalActions.length - 1; i >= 0 && !fits(menu); i--) panel.prepend(optionalActions[i]);
     });
-    let scheduled = false;
-    const observer = new MutationObserver(schedule);
-    function schedule() {
-      if (scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => {
-        scheduled = false;
-        observer.disconnect();
-        const focus = document.activeElement;
-        optionalActions.forEach((node, index) => slots[index].after(node));
-        inline.append(...windowActions);
-        inline.hidden = false;
-        menu.hidden = true;
-        const style = getComputedStyle(header);
-        const available = header.clientWidth - parseFloat(style.paddingRight);
-        const fits = node => node.getBoundingClientRect().right - header.getBoundingClientRect().left <= available + 1;
-        if (!fits(inline)) {
-          panel.append(...inline.children);
-          inline.hidden = true;
-          menu.hidden = false;
-          for (const node of [...optionalActions].reverse()) {
-            if (fits(menu)) break;
-            panel.prepend(node);
-          }
-        } else {
-          menu.open = false;
-        }
-        if (focus instanceof HTMLElement && focus !== document.activeElement) {
-          const target = menu.hidden && focus === menu.querySelector('summary')
-            ? inline.querySelector('button')
-            : !menu.open && panel.contains(focus) ? menu.querySelector('summary') : focus;
-          target?.focus({ preventScroll: true });
-        }
-        observer.observe(header, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
-      });
-    }
-    new ResizeObserver(schedule).observe(header);
-    document.fonts.ready.then(schedule);
-    schedule();
   }
   setupHeaderActions();
-  setupLayout();
+  let tagPanel;
+  const layout = setupLayout();
   window.MewEditorUI = {
     byId, notify, tree, mountTagPanel, editorScale, renderTabs, renderDocumentState,
     themeColors, renderPreview, clearPreview, setTheme, askClose, askFileName, bindWorkbench,

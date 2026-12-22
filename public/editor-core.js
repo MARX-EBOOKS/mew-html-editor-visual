@@ -26,9 +26,10 @@
     get dirty() { return this.content !== this.savedContent; }
 
     textFromEditor(text) {
-      const normalize = value => value.replace(/\r\n?/g, "\n");
+      if (text === this.content) return text;
+      const normalized = text.replace(/\r\n?/g, "\n");
       for (const source of [this.content, this.savedContent]) {
-        if (normalize(source) === normalize(text)) return source;
+        if (source.replace(/\r\n?/g, "\n") === normalized) return source;
       }
       return text;
     }
@@ -370,29 +371,13 @@
           }
         });
       }
-      window.dispatchEvent(new CustomEvent("mew-monaco-ready", { detail: { editor: this.editor } }));
       // 菜单执行前恢复焦点；粘贴复用已有剪贴板读取方式及 Monaco 的 paste 处理。
       const menu = this.editor.getContribution("editor.contrib.contextmenu");
       const getActions = menu._getMenuActions.bind(menu);
+      const prefix = this.editor.getId() + ':';
       let SubmenuAction;
       menu._getMenuActions = (...args) => {
-        const actions = getActions(...args).map(action => {
-          if (!/^editor\.action\.clipboard(Copy|Cut|Paste)Action$/.test(action.id)) return action;
-          const run = action.run.bind(action);
-          action.run = (...params) => { this.focus(); const model = this.editor.getModel(); return action.id.endsWith("PasteAction")
-            ? navigator.clipboard.readText().then(text => { if (text && this.editor.getModel() === model && !this.editor.getOption(api.editor.EditorOption.readOnly)) this.editor.trigger("mew", "paste", { text }); }) : run(...params); };
-          return action;
-        });
-        // addAction prefixes menu command IDs with the editor instance ID.
-        const actionId = action => action.id.startsWith(this.editor.getId() + ':')
-          ? action.id.slice(this.editor.getId().length + 1) : action.id;
-        for (const action of actions) {
-          const getLabel = settingLabels.get(actionId(action));
-          if (getLabel) action.label = getLabel();
-          if (actionId(action).startsWith('mew.view.')) {
-            action.label = document.getElementById(`${actionId(action).slice('mew.view.'.length)}PaneToggle`).textContent;
-          }
-        }
+        if (args[1] !== this.editor.contextMenuId) return getActions(...args);
         const groups = [
           ["view", t`视图`, id => id.startsWith("mew.view.")],
           ["editor", t`编辑器设置`, id => id.startsWith("mew.editor.toggle.")],
@@ -410,15 +395,34 @@
             .flatMap(([, items]) => items).find(action => action.item?.submenu);
           SubmenuAction = Object.getPrototypeOf(submenu.constructor.prototype).constructor;
         }
-        const grouped = new Set();
-        const result = actions.flatMap(action => {
-          const group = groups.find(([, , matches]) => matches(actionId(action)));
-          if (!group) return [action];
-          const [id, label, matches] = group;
-          if (grouped.has(id)) return [];
-          grouped.add(id);
-          return [new SubmenuAction(`mew.settings.${id}`, label, actions.filter(item => matches(actionId(item))))];
-        });
+        const result = [];
+        for (const action of getActions(...args)) {
+          const id = action.id.startsWith(prefix) ? action.id.slice(prefix.length) : action.id;
+          if (/^editor\.action\.clipboard(Copy|Cut|Paste)Action$/.test(action.id)) {
+            const run = action.run.bind(action);
+            action.run = (...params) => {
+              this.focus();
+              if (!id.endsWith("PasteAction")) return run(...params);
+              const model = this.editor.getModel();
+              return navigator.clipboard.readText().then(text => {
+                if (text && this.editor.getModel() === model && !this.editor.getOption(api.editor.EditorOption.readOnly))
+                  this.editor.trigger("mew", "paste", { text });
+              });
+            };
+          }
+          const getLabel = settingLabels.get(id);
+          if (getLabel) action.label = getLabel();
+          if (id.startsWith("mew.view.")) action.label = document.getElementById(`${id.slice("mew.view.".length)}PaneToggle`).textContent;
+          const group = groups.find(([, , matches]) => matches(id));
+          if (!group) result.push(action);
+          else {
+            if (!group.actions) {
+              group.actions = [];
+              result.push(new SubmenuAction(`mew.settings.${group[0]}`, group[1], group.actions));
+            }
+            group.actions.push(action);
+          }
+        }
         return result.filter((action, index) => action.id !== "vs.actions.separator"
           || index > 0 && index < result.length - 1 && result[index - 1].id !== "vs.actions.separator");
       };
@@ -435,11 +439,12 @@
       this.editor.updateOptions({ fontSize: this.fontSize * scale, lineHeight: Math.round(this.lineHeight * scale) });
     }
     selection() {
-      const selection = this.editor.getSelection();
-      return selection && this.editor.getModel() ? { start: this.editor.getModel().getOffsetAt(selection.getStartPosition()), end: this.editor.getModel().getOffsetAt(selection.getEndPosition()) } : { start: 0, end: 0 };
+      const selection = this.editor.getSelection(), model = this.editor.getModel();
+      return selection && model ? { start: model.getOffsetAt(selection.getStartPosition()), end: model.getOffsetAt(selection.getEndPosition()) } : { start: 0, end: 0 };
     }
     setSelection(start, end = start) {
-      this.editor.setSelection(this.api.Selection.fromPositions(this.editor.getModel().getPositionAt(start), this.editor.getModel().getPositionAt(end)));
+      const model = this.editor.getModel();
+      this.editor.setSelection(this.api.Selection.fromPositions(model.getPositionAt(start), model.getPositionAt(end)));
     }
     setValue(text, preserveUndo = false, origin = "mew.setValue") {
       text = String(text ?? "");
@@ -505,13 +510,71 @@
     return true;
   }
 
+  function setupHeaderActions(header, nodes, layout) {
+    const menu = header.querySelector('.topActions');
+    const panel = menu.querySelector('.menuPanel');
+    const summary = menu.querySelector('summary');
+    const slots = nodes.map(node => {
+      const slot = document.createComment('header action');
+      node.before(slot);
+      return slot;
+    });
+    const observer = new MutationObserver(schedule);
+    let scheduled = false;
+    function schedule() {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        observer.disconnect();
+        const focus = document.activeElement;
+        nodes.forEach((node, index) => {
+          if (slots[index].nextSibling !== node) slots[index].after(node);
+        });
+        layout();
+        if (focus instanceof HTMLElement && focus !== document.activeElement) {
+          const target = menu.hidden && focus === summary ? header.querySelector('.inlineActions button')
+            : !menu.open && panel.contains(focus) ? summary : focus;
+          target?.focus({ preventScroll: true });
+        }
+        observer.observe(header, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
+      });
+    }
+    header.addEventListener('click', event => {
+      if (event.target.closest('button')) {
+        for (const open of header.querySelectorAll('details.menu[open]')) {
+          if (open.contains(event.target)) open.open = false;
+        }
+      }
+    });
+    header.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      const open = event.target.closest('details.menu[open]');
+      if (open) { open.open = false; open.querySelector('summary').focus(); }
+    });
+    document.addEventListener('pointerdown', event => {
+      for (const open of header.querySelectorAll('details.menu[open]')) {
+        if (!open.contains(event.target)) open.open = false;
+      }
+    });
+    new ResizeObserver(schedule).observe(header);
+    document.fonts.ready.then(schedule);
+    schedule();
+    return schedule;
+  }
+
   function mountFooter() {
     const host = document.querySelector('footer.statusbar');
     if (!host) return null;
     const extra = [...host.children];
     host.innerHTML = `${host.hasAttribute('data-file-info') ? '<span id="fileInfo"></span>' : ''}<output id="status" role="status" aria-live="polite" aria-atomic="true"></output><span id="positionInfo"></span><span id="languageInfo">${host.dataset.language || t`纯文本`} · UTF-8</span><button id="prevFileBtn" type="button" title="${t`上一文件 · 自动保存`}" aria-label="${t`上一文件`}">←</button><button id="nextFileBtn" type="button" title="${t`下一文件 · 自动保存`}" aria-label="${t`下一文件`}">→</button>`;
+    const prevFileBtn = host.querySelector('#prevFileBtn');
+    const nextFileBtn = host.querySelector('#nextFileBtn');
+    const positionInfo = host.querySelector('#positionInfo');
+    const languageInfo = host.querySelector('#languageInfo');
+    const fileInfo = host.querySelector('#fileInfo');
     const status = host.querySelector('#status');
-    extra.forEach(node => host.insertBefore(node, node.id === 'layoutReset' ? host.querySelector('#prevFileBtn') : status));
+    extra.forEach(node => host.insertBefore(node, node.id === 'layoutReset' ? prevFileBtn : status));
     const style = document.createElement('style');
     style.textContent = `
       .statusbar { flex:none; min-width:0; overflow:hidden; min-height:24px; display:flex; align-items:center; gap:10px; padding:1px 10px; border-top:1px solid var(--line); background:var(--chrome,var(--panel)); color:var(--muted); font-size:12px; }
@@ -526,21 +589,21 @@
     return {
       host,
       setNavigation(handler) {
-        host.querySelector('#prevFileBtn').onclick = () => handler(-1);
-        host.querySelector('#nextFileBtn').onclick = () => handler(1);
+        prevFileBtn.onclick = () => handler(-1);
+        nextFileBtn.onclick = () => handler(1);
       },
       setAvailable(previous, next) {
-        host.querySelector('#prevFileBtn').disabled = !previous;
-        host.querySelector('#nextFileBtn').disabled = !next;
+        prevFileBtn.disabled = !previous;
+        nextFileBtn.disabled = !next;
       },
       notify(message, persistent = false) {
         clearTimeout(timer);
         status.textContent = status.title = message || '';
         if (message && !persistent) timer = setTimeout(() => { status.textContent = status.title = ''; }, 2600);
       },
-      setPosition(line, column) { host.querySelector('#positionInfo').textContent = `Ln ${line}, Col ${column}`; },
-      setLanguage(text) { host.querySelector('#languageInfo').textContent = text; },
-      setFile(path) { const file = host.querySelector('#fileInfo'); if (file) file.textContent = file.title = path || ''; }
+      setPosition(line, column) { positionInfo.textContent = `Ln ${line}, Col ${column}`; },
+      setLanguage(text) { languageInfo.textContent = text; },
+      setFile(path) { if (fileInfo) fileInfo.textContent = fileInfo.title = path || ''; }
     };
   }
   const footer = typeof document !== 'undefined' ? mountFooter() : null;
@@ -551,5 +614,5 @@
     return new Promise((resolve, reject) => require(["vs/editor/editor.main"], resolve, reject));
   }
 
-  window.MewEditorCore = { DocumentModel, MonacoController, createChannel, languageForPath, loadMonaco, setMonacoTheme, footer, saveBeforeNavigation };
+  window.MewEditorCore = { DocumentModel, MonacoController, createChannel, languageForPath, loadMonaco, setMonacoTheme, setupHeaderActions, footer, saveBeforeNavigation };
 })();

@@ -4,16 +4,14 @@
   const byId = (id) => document.getElementById(id);
   const element = (tag, className = "", textContent = "", properties = {}) =>
     Object.assign(document.createElement(tag), { className, textContent }, properties);
-  const button = (label, title = label, properties = {}) =>
-    element("button", "", label, { type: "button", title, ...properties });
   const root = document.documentElement;
   const body = document.body;
+  const header = document.querySelector(".site-header");
   const grid = document.querySelector(".reader-grid");
   const scanPane = document.querySelector(".scan-pane");
   const visualFrame = byId("visualEditor");
   const pdfFrame = byId("pdfFrame");
-  const listeners = {};
-  let initialized = false;
+  let listeners;
   let editorScale = 1;
   let panelSettingsLoaded = false;
   const footer = window.MewEditorCore.footer;
@@ -31,16 +29,11 @@
   let pdfSettings = { ...PDF_DEFAULTS };
   const PDF_DIRECT_HTML = `<svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><div class="pdf-tools"><div class="pdf-group"><button id="direction" type="button">${t`左右翻页`}</button><button id="settings" type="button">${t`显示设置`}</button></div><div class="pdf-tools-end"><div class="pdf-group pdf-zoom"><button id="zoomOut" type="button" aria-label="${t`缩小 PDF`}" title="${t`缩小 PDF（Ctrl+−）`}">−</button><input id="zoomValue" type="text" inputmode="decimal" maxlength="16" value="${t`页宽`}" aria-label="${t`PDF 缩放比例`}" title="${t`输入 25%–1000% 并按回车；输入“页宽”恢复适合页宽；PDF 区域支持 Ctrl+滚轮及 Ctrl+＋/−`}"><button id="zoomIn" type="button" aria-label="${t`放大 PDF`}" title="${t`放大 PDF（Ctrl+＋）`}">＋</button></div></div></div><div id="stage" lang="und"><div id="viewer" class="pdfViewer"></div><p id="missing">${t`正在载入 PDF…`}</p></div><dialog id="settingsDialog"><form method="dialog"><header><strong>${t`扫描件显示设置`}</strong><button value="close">×</button></header><label>${t`亮度`} <output id="brightnessValue"></output><input id="brightness" type="range" min="50" max="160"></label><label>${t`背景色`} <input id="paper" type="color"></label><label>${t`文字色`} <input id="ink" type="color"></label><label class="toggle"><input id="invert" type="checkbox">${t`反色`}</label><footer><button id="reset" type="button">${t`恢复默认`}</button><button value="close">${t`完成`}</button></footer></form></dialog>`;
 
-  function emit(name, ...args) {
-    return listeners[name]?.(...args);
-  }
-
   function bind(id, event, handler) {
     byId(id)?.addEventListener(event, handler);
   }
 
   function setupHeaderActions() {
-    const header = document.querySelector('.site-header');
     const actions = header.querySelector('.actions');
     const menu = header.querySelector('.topActions');
     const panel = menu.querySelector('.menuPanel');
@@ -50,74 +43,28 @@
     menu.addEventListener('toggle', positionMenu);
     const navigation = element('div', 'reader-navigation');
     navigation.append(byId('volumeSelect'), actions.querySelector('.action-group-page'));
-    navigation.hidden = true;
-    header.append(navigation);
     const nodes = [...actions.children];
-    const slots = nodes.map(node => {
-      const slot = document.createComment('toolbar action');
-      node.before(slot);
-      return slot;
+    const children = [...header.children];
+    const schedule = window.MewEditorCore.setupHeaderActions(header, nodes, () => {
+      header.classList.remove('header-compact');
+      const right = header.getBoundingClientRect().right - parseFloat(getComputedStyle(header).paddingRight) + 1;
+      const fits = () => actions.scrollWidth <= actions.clientWidth + 1 &&
+        children.every(node => node.getBoundingClientRect().right <= right);
+      if (!fits()) header.classList.add('header-compact');
+      for (let i = nodes.length - 1; i >= 0 && !fits(); i--) panel.prepend(nodes[i]);
+      positionMenu();
     });
-    let scheduled = false;
-    const observer = new MutationObserver(schedule);
-    function schedule() {
-      if (scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => {
-        scheduled = false;
-        observer.disconnect();
-        const focus = document.activeElement;
-        const pdfTools = pdfFrame.querySelector('.pdf-tools');
-        if (pdfTools && navigation.parentElement !== pdfTools) {
-          pdfTools.append(navigation);
-          navigation.hidden = false;
-        }
-        nodes.forEach((node, index) => slots[index].after(node));
-        header.classList.remove('header-compact');
-        const fits = () => actions.scrollWidth <= actions.clientWidth + 1 &&
-          Math.max(...[...header.children].map(node => node.getBoundingClientRect().right)) <=
-            header.getBoundingClientRect().right - parseFloat(getComputedStyle(header).paddingRight) + 1;
-        if (!fits()) header.classList.add('header-compact');
-        for (const node of [...nodes].reverse()) {
-          if (node.parentElement !== actions) continue;
-          if (fits()) break;
-          panel.prepend(node);
-        }
-        positionMenu();
-        if (focus instanceof HTMLElement && focus !== document.activeElement) {
-          (panel.contains(focus) && !menu.open ? menu.querySelector('summary') : focus).focus({ preventScroll: true });
-        }
-        observer.observe(header, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
-      });
-    }
-    menu.addEventListener('click', event => {
-      if (event.target.closest('button')) menu.open = false;
-    });
-    menu.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { menu.open = false; menu.querySelector('summary').focus(); }
-    });
-    document.addEventListener('pointerdown', event => {
-      if (!menu.contains(event.target)) menu.open = false;
-    });
-    new ResizeObserver(schedule).observe(header);
-    const pdfToolsResize = new ResizeObserver(entries => {
-      for (const { target } of entries) {
-        target.classList.remove('compact-navigation');
-        target.classList.toggle('compact-navigation', target.scrollWidth > target.clientWidth);
-        pdfFrame.style.setProperty('--pdf-toolbar-height', `${target.getBoundingClientRect().height}px`);
-      }
-    });
-    const watchPdfTools = () => {
-      const toolbar = pdfFrame.querySelector('.pdf-tools');
-      if (toolbar) { pdfToolsResize.observe(toolbar); schedule(); }
-    };
-    new MutationObserver(watchPdfTools).observe(pdfFrame, { childList: true });
-    watchPdfTools();
-    window.addEventListener('reader-toolbar-layout', schedule);
-    document.fonts.ready.then(schedule);
-    schedule();
+    const toolbar = pdfFrame.querySelector('.pdf-tools');
+    toolbar.append(navigation);
+    new ResizeObserver(() => {
+      toolbar.classList.remove('compact-navigation');
+      toolbar.classList.toggle('compact-navigation', toolbar.scrollWidth > toolbar.clientWidth);
+      pdfFrame.style.setProperty('--pdf-toolbar-height', `${toolbar.getBoundingClientRect().height}px`);
+    }).observe(toolbar);
+    return schedule;
   }
-  setupHeaderActions();
+  pdfFrame.innerHTML = PDF_DIRECT_HTML;
+  const scheduleHeader = setupHeaderActions();
   bind("full", "click", () => {
     (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen())
       .catch(error => notify(error.message, true));
@@ -134,18 +81,25 @@
     byId("tocBtn")?.setAttribute("aria-expanded", String(open));
   }
 
-  function bindContextMenu(editor) {
+  const menuEditors = new WeakSet();
+  function bindReaderContextMenu(editor) {
+    if (!editor || menuEditors.has(editor)) return;
+    menuEditors.add(editor);
     const actions = [
       ["toc", t`显示／隐藏阅读目录`, () => setToc(!root.classList.contains("toc-open"))],
       ["fullscreen", t`进入／退出阅读全屏`, () => byId("full").click()],
       ["direction", t`切换 PDF 横向／纵向翻页`, () => {
         if (pdfReady) changePdfSettings({ horizontal: !pdfSettings.horizontal });
-      }]
+      }],
+      ["mode", t`切换源码／可视化编辑`, listeners.mode],
+      ["workspace", t`分合窗`, listeners.workspace]
     ].map(([id, label, run], index) => editor.addAction({
-      id: `mew.reader.${id}`, label, run,
+      id: `mew.reader.${id}`, label,
+      run: async () => { try { await run(); } catch (error) { notify(error.message, true); } },
       contextMenuGroupId: "mew.reader.settings", contextMenuOrder: index + 1
     }));
     const subscription = editor.onDidDispose(() => {
+      menuEditors.delete(editor);
       actions.forEach(action => action.dispose());
       subscription.dispose();
     });
@@ -156,13 +110,13 @@
     localStorage.setItem("readerDark", dark ? "1" : "0");
     const button = byId("darkBtn");
     if (button) button.textContent = dark ? t`浅色` : t`深色`;
-    emit("theme", dark);
+    listeners?.theme(dark);
     applyVisualTheme();
   }
 
   function setEditorScale(value) {
     editorScale = Math.min(1.6, Math.max(.8, Number(value) || 1));
-    emit("editorScale", editorScale);
+    listeners?.editorScale(editorScale);
     const doc = visualFrame?.contentDocument;
     if (doc?.documentElement) doc.documentElement.style.zoom = editorScale;
     return editorScale;
@@ -187,7 +141,7 @@
     modeButton.textContent = sourceMode ? t`可视化` : t`源代码`;
     modeButton.setAttribute("aria-pressed", String(sourceMode));
     modeButton.title = sourceMode ? t`切换到可视化编辑` : t`切换到源代码编辑`;
-    window.dispatchEvent(new Event("reader-mode-change"));
+    tagPanel.updateWindowDock();
   }
 
   function setWorkspaceMode(mode, editorAvailable = true) {
@@ -206,7 +160,7 @@
       ? (readerOnly ? t`打开或重新聚焦联控编辑器窗口` : t`用独立窗口打开编辑器，并把本窗口切换为纯阅读器`)
       : t`当前阅读器配置没有可用的本地编辑目录`;
     splitter.hidden = readerOnly;
-    window.dispatchEvent(new Event("reader-toolbar-layout"));
+    scheduleHeader();
     requestAnimationFrame(() => {
       pdfViewer?.update();
       syncChromeMetrics();
@@ -220,10 +174,13 @@
     ["tagPrevBtn", "hasPrevious", "Prev", " · Auto Save"], ["tagNextPageBtn", "hasNext", "Next", " · Auto Save"]
   ];
   function setDirty(dirty) {
-    byId("saveBtn").classList.toggle("dirty", dirty);
-    byId("saveBtn").textContent = dirty ? t`保存*` : t`保存`;
+    const save = byId("saveBtn");
+    const label = dirty ? t`保存*` : t`保存`;
+    save.classList.toggle("dirty", dirty);
+    if (save.textContent !== label) save.textContent = label;
     for (const [id, , title, suffix] of pageButtons) {
-      if (byId(id)) byId(id).title = title + (dirty ? suffix : "");
+      const button = byId(id);
+      if (button) button.title = title + (dirty ? suffix : "");
     }
   }
 
@@ -311,44 +268,25 @@
     sourcePageRange = [view.page, view.nextPage ?? Infinity];
     footer.setFile(view.filePath);
     footer.setAvailable(view.hasPrevious, view.hasNext);
-    byId("chapterTitle").textContent = view.chapterTitle;
+    if (!pdfToc.length) byId("chapterTitle").textContent = view.chapterTitle;
     byId("pageContext").textContent = view.pageContext;
     byId("pagePosition").textContent = view.pageTotal;
     if (document.activeElement !== byId("pageInput")) byId("pageInput").value = view.pdfPage ?? view.page;
     byId("volumeSelect").value = view.volume;
     for (const [id, enabled] of pageButtons) {
-      if (byId(id)) byId(id).disabled = !view[enabled];
+      const button = byId(id);
+      if (button) button.disabled = !view[enabled];
     }
-    const panel = document.querySelector('.float-panel[data-panel="tagBar"]');
+    const { panel } = tagPanel;
     const pageTitle = view.page ? t`编辑按钮 · 第 ${view.page} 页 / ${view.pageTotal}` : t`编辑按钮`;
     const panelTitle = panel?.querySelector(".fp-title");
     const panelHeader = panel?.querySelector(".fp-header");
     if (panelTitle) panelTitle.textContent = pageTitle;
     if (panelHeader) panelHeader.title = t`${pageTitle}：按住标题栏拖动可自由浮动，拖到窗口上/下边缘可停靠，双击恢复默认`;
     byId("saveBtn").disabled = !view.editable;
-    updatePdfTocNavigation();
+    if (pdfToc.length) return updatePdfTocNavigation();
     document.querySelectorAll("#tocList a[data-page]").forEach((link) =>
       link.classList.toggle("active", String(link.dataset.page) === String(view.chapterPage)));
-  }
-
-  function renderTools(tags, attrs) {
-    const tools = (items, kind) => items.map((item, index) => {
-      const node = button(item.label, kind === "attr" ? "" : item.hotkey
-        ? `Alt+${item.hotkey === "Enter" ? "Enter" : item.hotkey.toUpperCase()}` : item.title || item.label);
-      node.dataset[kind] = index;
-      return node;
-    });
-    const pageButton = (id, direction, label, title) => {
-      const node = button(label, title, { id, className: "tag-page-button" });
-      node.dataset.pageAdjacent = direction;
-      return node;
-    };
-    byId("tagBar").replaceChildren(
-      ...tools(tags, "tag"), element("span", "spacer"),
-      ...tools(attrs, "attr"), element("span", "spacer"),
-      pageButton("tagPrevBtn", -1, "← Prev", "Prev"),
-      pageButton("tagNextPageBtn", 1, "Next →", "Next")
-    );
   }
 
   function showVisual(source, options) {
@@ -357,14 +295,16 @@
       if (!doc?.body) return;
       doc.body.contentEditable = options.editable ? "true" : "false";
       doc.body.spellcheck = false;
-      doc.body.addEventListener("input", () => emit("visualInput"));
-      for (const [eventName, handlerName] of [["dblclick", "visualDoubleClick"], ["keydown", "keyDown"], ["click", "visualClick"]]) {
-        doc.addEventListener(eventName, (event) => emit(handlerName, ...(eventName === "dblclick" ? [doc] : eventName === "click" ? [event, doc] : [event])));
-      }
-      const updateLinkMode = (event) => doc.documentElement.classList.toggle("reader-ctrl-link", event.ctrlKey || event.metaKey);
-      for (const eventName of ["keydown", "keyup", "mousemove"]) doc.addEventListener(eventName, updateLinkMode);
+      doc.body.addEventListener("input", listeners.visualInput);
+      doc.addEventListener("dblclick", () => listeners.visualDoubleClick(doc));
+      doc.addEventListener("click", event => listeners.visualClick(event, doc));
+      const updateLinkMode = event => doc.documentElement.classList.toggle("reader-ctrl-link", event.ctrlKey || event.metaKey);
+      doc.addEventListener("keydown", event => { listeners.keyDown(event); updateLinkMode(event); });
+      doc.addEventListener("keyup", updateLinkMode);
+      doc.addEventListener("mousemove", updateLinkMode);
       visualFrame.contentWindow.addEventListener("blur", () => doc.documentElement.classList.remove("reader-ctrl-link"));
       applyVisualTheme();
+      tagPanel.bindShortcuts(doc, "editor");
       window.dispatchEvent(new CustomEvent("reader-visual-ready", { detail: { document: doc } }));
       if (options.scroll) requestAnimationFrame(() => {
         doc.scrollingElement.scrollTop = options.scroll.top;
@@ -416,14 +356,6 @@
     notify(t`${label}缩放比例请输入 ${min}%–${max}%`, true);
   }
 
-  function bindScaleInput(input, commit, restore) {
-    input.addEventListener("change", commit);
-    input.addEventListener("keydown", event => {
-      if (event.key === "Enter") { event.preventDefault(); commit(); input.select(); }
-      else if (event.key === "Escape") { event.preventDefault(); restore(); input.blur(); }
-    });
-  }
-
   function applyPdfScaleInput() {
     const input = frameId("zoomValue");
     if (!input || !pdfViewer) return showPdfScaleValue();
@@ -441,58 +373,59 @@
       Math.min(10, Math.max(0.25, pdfViewer.currentScale + direction * 0.25));
   }
 
-  function handlePdfScaleShortcut(event) {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  function handlePdfScaleShortcut(event, direction) {
+    if (event.altKey) return;
     const wheel = event.type === "wheel";
-    const insidePdf = event.target === pdfFrame || event.target.closest?.("#pdfFrame");
-    if ((wheel && !insidePdf) || (!wheel && !insidePdf && !pdfShortcutActive)) return;
-    const direction = wheel ? (event.deltaY < 0 ? 1 : event.deltaY > 0 ? -1 : 0)
-      : ["Equal", "NumpadAdd"].includes(event.code) || event.key === "+" ? 1
-        : ["Minus", "NumpadSubtract"].includes(event.code) || event.key === "-" ? -1 : 0;
-    if (!direction) return;
+    if (!pdfFrame.contains(event.target) && (wheel || !pdfShortcutActive)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (wheel) pdfShortcutActive = true;
     changePdfScale(direction);
+    return true;
   }
 
   function pdfPageNumberForLabel(label) {
-    const matches = pdfPageLabels?.map((value, index) => String(value) === String(label) ? index + 1 : 0).filter(Boolean);
-    const current = pdfViewer?.currentPageNumber || matches?.[0];
-    return matches?.reduce((best, page) => Math.abs(page - current) < Math.abs(best - current) ? page : best, matches[0]) || null;
+    const current = pdfViewer?.currentPageNumber || 1;
+    const target = String(label);
+    let best = null;
+    for (let i = 0; i < (pdfPageLabels?.length || 0); i++) {
+      if (String(pdfPageLabels[i]) !== target) continue;
+      if (best == null || Math.abs(i + 1 - current) < Math.abs(best - current)) best = i + 1;
+      if (i + 1 >= current) break;
+    }
+    return best;
   }
   function reportPdfPage() {
     clearTimeout(pdfPageTimer); pdfPageTimer = null;
     if (!pdfReady || !pdfViewer.pdfDocument) return;
     const pageNumber = pdfViewer.currentPageNumber;
-    emit("pdfPageChange", { pageNumber, pageLabel: pdfPageLabels?.[pageNumber - 1] ?? String(pageNumber), url: pdfUrl });
+    listeners.pdfPageChange({ pageNumber, pageLabel: pdfPageLabels?.[pageNumber - 1] ?? String(pageNumber), url: pdfUrl });
   }
   function schedulePdfPage() {
     clearTimeout(pdfPageTimer);
     // Do not reload Monaco's model for every intermediate page during a scroll.
-    pdfPageTimer = setTimeout(() => {
-      reportPdfPage();
-      updatePdfTocNavigation();
-    }, 150);
+    pdfPageTimer = setTimeout(reportPdfPage, 150);
   }
   function trimPdfCache() {
     pdfCacheTimer = null;
     if (!pdfViewer?.pdfDocument) return;
     const cached = [...pdfViewer.getCachedPageViews()];
     const visibleIds = pdfViewer._getVisiblePages().ids;
-    const visible = cached.filter(view => visibleIds.has(view.id));
-    const keep = new Set(visible);
     const selection = window.getSelection();
-    if (selection?.rangeCount && !selection.isCollapsed) {
-      const range = selection.getRangeAt(0);
-      for (const view of cached) if (range.intersectsNode(view.div)) keep.add(view);
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+    const keep = new Set();
+    for (const view of cached) {
+      if (visibleIds.has(view.id) || range?.intersectsNode(view.div)) keep.add(view);
     }
     // Keep nearby scans for reverse scrolling, but release distant canvases,
     // text layers and decoded images. Page views and selection coordinates survive.
-    cached.sort((a, b) => Math.abs(a.id - pdfViewer.currentPageNumber) - Math.abs(b.id - pdfViewer.currentPageNumber));
-    for (const view of cached) {
-      if (keep.size >= Math.max(4, visible.length)) break;
-      keep.add(view);
+    if (keep.size < 4) {
+      const current = pdfViewer.currentPageNumber;
+      cached.sort((a, b) => Math.abs(a.id - current) - Math.abs(b.id - current));
+      for (const view of cached) {
+        keep.add(view);
+        if (keep.size >= 4) break;
+      }
     }
     for (const view of cached) if (!keep.has(view) && view.renderingState === pdfRenderingStates.FINISHED) view.destroy();
   }
@@ -673,9 +606,7 @@
       pdfLoadingTask = null; setPdfStatus(t`PDF 载入失败：${error.message}`); notify(t`PDF 载入失败：${error.message}`, true);
     }
   }
-  function initPdfFrame() {
-    pdfFrame.innerHTML = PDF_DIRECT_HTML;
-    window.dispatchEvent(new Event("reader-toolbar-layout"));
+  async function initPdfFrame(settingsReady) {
     pdfFrame.addEventListener("contextmenu", event => {
       const page = event.target.closest?.(".pdfViewer .page");
       pdfContextPageNumber = event.target instanceof HTMLCanvasElement && page ? Number(page.dataset.pageNumber) : null;
@@ -685,52 +616,52 @@
       pdfShortcutActive = pdfFrame.contains(event.target);
       if (event.button !== 2) pdfContextPageNumber = null;
     }, true);
-    document.addEventListener("wheel", handlePdfScaleShortcut, { capture: true, passive: false });
     document.addEventListener("keydown", event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") pdfContextPageNumber = null;
-      handlePdfScaleShortcut(event);
     }, true);
-    (async () => {
-      let saved = {};
-      try { saved = JSON.parse(localStorage.getItem(PDF_SETTINGS_KEY) || "{}"); } catch { localStorage.removeItem(PDF_SETTINGS_KEY); }
-      const legacy = {};
-      if (localStorage.getItem("readerPdfHorizontal") != null) legacy.horizontal = localStorage.getItem("readerPdfHorizontal") === "1";
-      if (localStorage.getItem("readerImageInverted") != null) legacy.invert = localStorage.getItem("readerImageInverted") === "1";
-      if (localStorage.getItem("readerPdfScaleValue")) legacy.scale = localStorage.getItem("readerPdfScaleValue");
-      saved = { ...legacy, ...saved };
-      try {
-        const settings = await fetch("/api/reader/settings").then((r) => r.ok ? r.json() : {});
-        pdfSettings = normalizedPdfSettings({ ...saved, ...settings });
-        tagPanel?.restoreScales(settings);
-      } catch { pdfSettings = normalizedPdfSettings(saved); }
-      panelSettingsLoaded = true;
-      applyPdfSettings();
-      frameId("zoomIn").onclick = () => changePdfScale(1); frameId("zoomOut").onclick = () => changePdfScale(-1);
-      bindScaleInput(frameId("zoomValue"), applyPdfScaleInput, showPdfScaleValue);
-      frameId("zoomValue").ondblclick = () => { if (pdfViewer) pdfViewer.currentScaleValue = "page-width"; };
-      frameId("direction").onclick = () => changePdfSettings({ horizontal: !pdfSettings.horizontal }); frameId("settings").onclick = () => frameId("settingsDialog").showModal(); frameId("brightness").oninput = (event) => changePdfSettings({ brightness: event.target.value }); frameId("paper").oninput = (event) => changePdfSettings({ paper: event.target.value }); frameId("ink").oninput = (event) => changePdfSettings({ ink: event.target.value }); frameId("invert").onchange = (event) => changePdfSettings({ invert: event.target.checked }); frameId("reset").onclick = () => changePdfSettings(PDF_DEFAULTS);
-      if (pendingPdfOptions) setPdf(pendingPdfOptions);
-    })().catch((error) => notify(error.message, true));
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(PDF_SETTINGS_KEY) || "{}"); } catch { localStorage.removeItem(PDF_SETTINGS_KEY); }
+    const legacy = {};
+    if (localStorage.getItem("readerPdfHorizontal") != null) legacy.horizontal = localStorage.getItem("readerPdfHorizontal") === "1";
+    if (localStorage.getItem("readerImageInverted") != null) legacy.invert = localStorage.getItem("readerImageInverted") === "1";
+    if (localStorage.getItem("readerPdfScaleValue")) legacy.scale = localStorage.getItem("readerPdfScaleValue");
+    saved = { ...legacy, ...saved };
+    try {
+      const settings = await settingsReady;
+      pdfSettings = normalizedPdfSettings({ ...saved, ...settings });
+      tagPanel?.restoreScales(settings);
+    } catch { pdfSettings = normalizedPdfSettings(saved); }
+    panelSettingsLoaded = true;
+    applyPdfSettings();
+    frameId("zoomIn").onclick = () => changePdfScale(1); frameId("zoomOut").onclick = () => changePdfScale(-1);
+    window.MewTagPanel.bindScaleInput(frameId("zoomValue"), applyPdfScaleInput, showPdfScaleValue);
+    frameId("zoomValue").ondblclick = () => { if (pdfViewer) pdfViewer.currentScaleValue = "page-width"; };
+    frameId("direction").onclick = () => changePdfSettings({ horizontal: !pdfSettings.horizontal });
+    frameId("settings").onclick = () => frameId("settingsDialog").showModal();
+    for (const key of ["brightness", "paper", "ink"]) {
+      frameId(key).oninput = event => changePdfSettings({ [key]: event.target.value });
+    }
+    frameId("invert").onchange = event => changePdfSettings({ invert: event.target.checked });
+    frameId("reset").onclick = () => changePdfSettings(PDF_DEFAULTS);
   }
 
-  function init(handlers) {
-    Object.assign(listeners, handlers);
-    footer.setNavigation(direction => emit("adjacent", direction));
-    if (initialized) return;
-    initialized = true;
-    initPdfFrame();
+  function init(handlers, settingsReady) {
+    if (listeners) return;
+    listeners = handlers;
+    footer.setNavigation(handlers.adjacent);
+    initPdfFrame(settingsReady).catch(error => notify(error.message, true));
     for (const action of ["mode", "save", "undo", "redo", "splitView", "combinedView", "find"]) {
-      bind(`${action}Btn`, "click", () => emit(action));
+      bind(`${action}Btn`, "click", () => handlers[action]());
     }
-    bind("volumeSelect", "change", (event) => emit("volume", event.target.value));
+    bind("volumeSelect", "change", (event) => handlers.volume(event.target.value));
     bind("pageForm", "submit", (event) => {
       event.preventDefault();
       const input = byId("pageInput");
       const page = input.value;
       input.blur();
-      emit("page", page);
+      handlers.page(page);
     });
-    for (const [id, direction] of [["prevBtn", -1], ["nextPageBtn", 1]]) bind(id, "click", () => emit("adjacent", direction));
+    for (const [id, direction] of [["prevBtn", -1], ["nextPageBtn", 1]]) bind(id, "click", () => handlers.adjacent(direction));
     bind("tocBtn", "click", () => setToc(!root.classList.contains("toc-open")));
     for (const id of ["tocClose", "tocBackdrop"]) bind(id, "click", () => setToc(false));
     bind("tocList", "click", async (event) => {
@@ -739,24 +670,17 @@
       event.preventDefault();
       if ("pdfToc" in link.dataset) {
         const item = pdfToc[Number(link.dataset.pdfToc)], revision = pdfRevision;
-        if (!item?.destination || await emit("beforePdfToc") === false || revision !== pdfRevision) return;
+        if (!item?.destination || await handlers.beforePdfToc() === false || revision !== pdfRevision) return;
         setToc(false);
         await pdfLinkService.goToDestination(item.destination);
       } else {
         setToc(false);
-        emit("page", link.dataset.page);
+        handlers.page(link.dataset.page);
       }
     });
     bind("darkBtn", "click", () => setTheme(!body.classList.contains("dark")));
-    bind("tagBar", "click", (event) => {
-      for (const [attribute, action] of [["pageAdjacent", "adjacent"], ["tag", "tag"], ["attr", "attr"]]) {
-        const node = event.target.closest("button");
-        if (node && attribute in node.dataset) emit(action, Number(node.dataset[attribute]));
-      }
-    });
-    document.addEventListener("keydown", (event) => emit("keyDown", event));
-    window.addEventListener("beforeunload", (event) => emit("beforeUnload", event));
-    setTheme(localStorage.getItem("readerDark") === "1");
+    document.addEventListener("keydown", handlers.keyDown);
+    window.addEventListener("beforeunload", handlers.beforeUnload);
   }
 
   const splitter = document.createElement("div");
@@ -820,26 +744,24 @@
     localStorage.setItem("readerLeftPane", currentWidth.toFixed(2));
   });
 
-  const chromeNodes = [document.querySelector(".site-header"), document.querySelector(".page-footer")];
-  const chromeHeights = (fallback = 0) => ({
-    header: Math.round(chromeNodes[0]?.getBoundingClientRect().height || fallback),
-    footer: Math.round(chromeNodes[1]?.getBoundingClientRect().height || 0)
-  });
-  const syncChromeMetrics = () => {
-    for (const [name, height] of Object.entries(chromeHeights(64))) root.style.setProperty(`--app-${name}-height`, `${height}px`);
-    window.dispatchEvent(new Event("reader-chrome-resize"));
-  };
-  const chromeResizeObserver = new ResizeObserver(syncChromeMetrics);
-  chromeNodes.filter(Boolean).forEach(node => chromeResizeObserver.observe(node));
-  syncChromeMetrics();
+  function syncChromeMetrics() {
+    root.style.setProperty("--app-header-height", `${Math.round(header.getBoundingClientRect().height || 64)}px`);
+    tagPanel.updateWindowDock();
+  }
+  new ResizeObserver(syncChromeMetrics).observe(header);
 
   window.ReaderUI = {
-    init, notify, setDirty, setPosition, setHistoryButtons, renderVolumes, renderToc, renderNavigation, renderTools,
-    setMode, setWorkspaceMode, setToc, setPdf, applyVisualTheme, showVisual, setEditorScale, bindContextMenu,
+    init, notify, setDirty, setPosition, setHistoryButtons, renderVolumes, renderToc, renderNavigation,
+    setMode, setWorkspaceMode, setToc, setPdf, applyVisualTheme, showVisual, setEditorScale, bindReaderContextMenu,
+    initEditor(editor, insertTool) {
+      tagPanel.bindMenu(editor);
+      bindReaderContextMenu(editor);
+      window.MewTagPanel.renderTools(byId("tagBar"), insertTool, listeners.adjacent, true);
+    },
     byId, editorScale: () => editorScale, isDark: () => body.classList.contains("dark"),
     getVisualDocument: () => visualFrame.contentDocument,
     getPdfViewer: () => pdfViewer,
-    getSourceEditor: workbench => listeners.sourceEditor?.(workbench),
+    getSourceEditor: workbench => listeners?.sourceEditor(workbench),
     getPdfSourcePages: () => (pdfPageLabels || []).flatMap((label, index) => {
       const text = String(label).trim(), number = Number(text);
       const page = Number.isSafeInteger(number) ? number : text;
@@ -856,13 +778,12 @@ const tagPanel = window.MewTagPanel?.mount({
   storageKey: "readerDockPanels.v1",
   headerSelector: ".site-header",
   footerSelector: ".page-footer",
-  setEditorScale: scale => window.ReaderUI?.setEditorScale(scale),
+  setEditorScale,
   onScaleChange: patch => {
     if (panelSettingsLoaded) fetch("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) }).catch(() => {});
   },
   editorSelector: "#sourcePane,#monacoEditor,#visualEditor",
-  editorReadyEvent: "reader-visual-ready",
-  layoutEvents: ["reader-mode-change"],
-  onLayout: () => window.dispatchEvent(new Event("reader-panel-layout"))
+  handlePdfScaleShortcut
 });
+syncChromeMetrics();
 })();

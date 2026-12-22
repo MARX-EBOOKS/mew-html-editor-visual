@@ -1,7 +1,7 @@
 const t = globalThis.MewTranslate || String.raw;
 // index.html application: documents, persistence, Monaco models and commands.
 let editor, monaco, source, previewTimer = 0, openRevision = 0, closing = false;
-const PREVIEW_DELAY = 200, TAG_PANEL_KEY = 'mewMonacoTagPanel.v1';
+const PREVIEW_DELAY = 200;
 const ui = window.MewEditorUI;
 if (!ui) throw new Error(t`MewEditorUI 未载入`);
 const { byId, notify } = ui;
@@ -79,7 +79,6 @@ if (!core) throw new Error(t`MewEditorCore 未载入`);
 const tagPanel = window.MewTagPanel;
 if (!tagPanel) throw new Error(t`MewTagPanel 未载入`);
 const { DocumentModel, MonacoController, createChannel, languageForPath } = core;
-const { tags, attrs, tagMap } = tagPanel;
 let tagEditor;
 let workbenchChordTimer = 0, workbenchChordPending = false;
 
@@ -146,8 +145,8 @@ async function saveAndCloseForReader(requestId) {
     // Revisit earlier tabs if they were edited while a later tab was saving.
     do {
       for (const d of state.docs.values()) await d.saveUntilClean();
-    } while ([...state.docs.values()].some(d => d.dirty));
-    markDirty(true);
+    } while (hasDirtyDocuments());
+    renderDocumentState();
     window.addEventListener('pagehide', closed, { once: true });
     window.close();
     setTimeout(() => {
@@ -209,6 +208,10 @@ function postJson(url, data) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(data)
   });
+}
+function hasDirtyDocuments() {
+  for (const d of state.docs.values()) if (d.dirty) return true;
+  return false;
 }
 function doc() { return state.docs.get(state.path); }
 function currentDirectory() { return state.path.split('/').slice(0, -1).join('/'); }
@@ -334,11 +337,9 @@ function openFileWindow() {
 async function save({ model } = {}) {
   const d = model ? [...state.docs.values()].find(d => d.model === model) : doc();
   if (!d) return notify("Open a file first");
-  const savedText = d.content;
   try {
-    const data = await d.save(savedText);
-    if (d.path === state.path) markDirty(true);
-    else renderTabs();
+    const data = await d.save(d.content);
+    renderDocumentState(d);
     notify(`Saved ${data.path}${d.dirty ? "; newer edits remain unsaved" : ""}`);
     return !d.dirty;
   } catch (e) {
@@ -349,15 +350,14 @@ async function save({ model } = {}) {
 async function saveAll() {
   for (const d of [...state.docs.values()]) {
     if (!d.dirty) continue;
-    const savedText = d.content;
     try {
-      await d.save(savedText);
+      await d.save(d.content);
     } catch (e) {
       switchDoc(d.path); notify(e.message); return;
     }
   }
-  markDirty(true);
-  notify([...state.docs.values()].some(d => d.dirty) ? "Saved snapshots; newer edits remain unsaved" : "Saved all");
+  renderDocumentState();
+  notify(hasDirtyDocuments() ? "Saved snapshots; newer edits remain unsaved" : "Saved all");
 }
 function refreshPreview() {
   clearTimeout(previewTimer);
@@ -385,10 +385,7 @@ async function checkExternalUpdate(path) {
     if (state.docs.get(path) !== d) return;
     if (result === "conflict") notify(`External update pending for ${d.path}; close and reopen to reload`);
     else if (result === "updated") applyExternalUpdate(d);
-    else if (result === "saved") {
-      if (d.path === state.path) markDirty(true);
-      else renderTabs();
-    }
+    else if (result === "saved") renderDocumentState(d);
   } catch (e) {
     notify(`External file unavailable: ${d.path}`);
   }
@@ -436,10 +433,9 @@ function documentOptions(path) {
     read: () => api(`/api/file?path=${encodeURIComponent(path)}`),
     write: value => postJson('/api/save', { path, ...value }),
     onChange: (d, wasDirty) => {
-      const active = d === doc();
-      if (wasDirty !== d.dirty) { if (active) markDirty(); else renderTabs(); }
+      if (wasDirty !== d.dirty) renderDocumentState(d);
       else scheduleSessionBackup();
-      if (active) scheduleEditorRefresh();
+      if (d === doc()) scheduleEditorRefresh();
     }
   };
 }
@@ -448,9 +444,9 @@ function saveEditorView() {
   if (!d || editor.getModel() !== d.model) return;
   d.viewState = editor.saveViewState();
 }
-function markDirty() {
-  const d = doc();
-  ui.renderDocumentState(d, state.docs.values());
+function renderDocumentState(changed = doc()) {
+  if (changed !== doc()) return renderTabs();
+  ui.renderDocumentState(changed, state.docs.values());
   announceEditorPage();
   scheduleSessionBackup();
 }
@@ -473,7 +469,7 @@ function switchDoc(path) {
   const label = monaco.languages.getLanguages().find(item => item.id === language)?.aliases?.[0] || language;
   ui.setLanguage(`${label} · UTF-8`);
   if (d.viewState) editor.restoreViewState(d.viewState);
-  ui.tree.setActive(path); markDirty(); refreshPreview(); editor.focus();
+  ui.tree.setActive(path); renderDocumentState(); refreshPreview(); editor.focus();
 }
 function scheduleEditorRefresh() {
   clearTimeout(previewTimer);
@@ -486,21 +482,15 @@ function applyExternalUpdate(d) {
     d.model.setValue(d.content);
     if (view) editor.restoreViewState(view);
   }
-  markDirty();
+  renderDocumentState();
   if (d === doc()) refreshPreview();
   notify(`Updated ${d.path}`);
 }
 function editTag(tag) {
-  if (!doc()) return notify('Open a file first');
-  if (doc().editable) tagEditor.applyTag(tag);
+  const current = doc();
+  if (!current) return notify('Open a file first');
+  if (current.editable) tagEditor.applyTag(tag);
 }
-function insertAttr(attr) {
-  if (!doc()) return notify('Open a file first');
-  if (doc().editable) tagEditor.applyTag(attr);
-}
-function undo() { source.undo(); }
-function redo() { source.redo(); }
-function toggleFind() { return source?.toggleFind(); }
 async function closeDocs(paths) {
   if (closing) return;
   closing = true;
@@ -534,18 +524,20 @@ async function closeDocs(paths) {
       for (let k = i - 1; k >= 0 && !next; k--) if (state.docs.has(order[k])) next = order[k];
       for (let k = i + 1; k < order.length && !next; k++) if (state.docs.has(order[k])) next = order[k];
       if (!next) next = state.docs.keys().next().value; 
-      if (next) switchDoc(next);
+      if (next) return switchDoc(next);
       else {
         source.setDocument(null);
         ui.clearPreview();
         ui.tree.setActive();
       }
     }
-    markDirty();
+    renderDocumentState();
   } finally { closing = false; }
 }
 function closeAll(savedOnly = false) {
-  return closeDocs([...state.docs.values()].filter(d => !savedOnly || !d.dirty).map(d => d.path));
+  const paths = [];
+  for (const d of state.docs.values()) if (!savedOnly || !d.dirty) paths.push(d.path);
+  return closeDocs(paths);
 }
 function setTheme(dark) {
   ui.setTheme(dark);
@@ -580,12 +572,10 @@ async function initMonaco(api) {
     const findVisible = editor.getDomNode()?.querySelector('.find-widget')?.classList.contains('visible');
     if (event.altKey && findVisible && ['c', 'w', 'r', 'p'].includes(key)) return;
     const tag = tagPanel.tagForKeyEvent(event);
-    const br = event.altKey && event.key === 'Enter';
     const suppressClosedFindOption = event.altKey && key === 'w';
-    if (tag || br || suppressClosedFindOption) {
+    if (tag || suppressClosedFindOption) {
       event.preventDefault(); event.stopPropagation();
       if (tag) editTag(tag);
-      else if (br) insertAttr(attrs.find(attr => attr.id === 'BR'));
     }
   }, true);
   document.addEventListener('keydown', handleWorkbenchChord, true);
@@ -595,17 +585,12 @@ async function initMonaco(api) {
     if (key === 's') { event.preventDefault(); if (event.shiftKey) saveAs(); else save(); }
     else if (key === 'n' && !event.shiftKey) { event.preventDefault(); newFile(); }
   });
-  await ui.mountTagPanel({
-    tags, attrs, storageKey: TAG_PANEL_KEY,
-    onTag: editTag,
-    onAttr: insertAttr,
-    onNavigate: openSiblingFile,
-    onEditorScale: value => source?.setScale(value)
-  });
+  await ui.mountTagPanel(source, editTag, openSiblingFile);
   ui.bindWorkbench({
     submitChanges: window.MEWBackend && (() => window.MEWBackend.submitChanges().catch(error => notify(error.message))),
     configureGit: () => { location.href = "../git-editor.html"; },
-    newFile, save, saveAs, saveAll, undo, redo, find: toggleFind,
+    newFile, save, saveAs, saveAll,
+    undo: () => source.undo(), redo: () => source.redo(), find: () => source.toggleFind(),
     navigate: openSiblingFile,
     openWindow: openFileWindow,
     closeAll,
@@ -636,7 +621,7 @@ async function initMonaco(api) {
   window.addEventListener('beforeunload', event => {
     persistSession();
     syncChannel?.postMessage({ source: 'editor', type: 'editor-closed', path: state.path });
-    if ([...state.docs.values()].some(d => d.dirty)) { event.preventDefault(); event.returnValue = ''; }
+    if (hasDirtyDocuments()) { event.preventDefault(); event.returnValue = ''; }
   });
   window.addEventListener('pagehide', persistSession);
   document.addEventListener('visibilitychange', () => {

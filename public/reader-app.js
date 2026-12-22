@@ -7,33 +7,12 @@
   if (!tagPanel) throw new Error(t`MewTagPanel 未载入`);
   const { DocumentModel, MonacoController, createChannel } = core;
   let monaco = null, source = null, tagEditor = null;
-  const { tags, attrs, tagMap, blockTagNames } = tagPanel;
+  const { tagMap, blockTagNames } = tagPanel;
   const blockSelector = [...blockTagNames].join(",");
 
   const ui = window.ReaderUI;
   if (!ui) throw new Error(t`ReaderUI 未载入`);
   const { byId, notify } = ui;
-  const menuEditors = new WeakSet();
-  function bindReaderContextMenu(editor) {
-    if (!editor || menuEditors.has(editor)) return;
-    menuEditors.add(editor);
-    ui.bindContextMenu(editor);
-    const actions = [
-      ["mode", t`切换源码／可视化编辑`, () => setMode()],
-      ["workspace", t`分合窗`, () => state.workspaceMode === "reader" ? restoreCombinedView() : enterSplitView()]
-    ].map(([id, label, run], index) => editor.addAction({
-      id: `mew.reader.${id}`, label,
-      contextMenuGroupId: "mew.reader.settings", contextMenuOrder: index + 4,
-      run: async () => { try { await run(); } catch (error) { notify(error.message, true); } }
-    }));
-    const subscription = editor.onDidDispose(() => {
-      actions.forEach(action => action.dispose());
-      menuEditors.delete(editor);
-      subscription.dispose();
-    });
-  }
-  ui.bindReaderContextMenu = bindReaderContextMenu;
-
   const initialParams = new URLSearchParams(location.search);
   const LAST_VOLUME_KEY = "readerLastVolume";
   const LAST_PAGE_KEY = "readerLastPage";
@@ -69,7 +48,7 @@
     return data;
   }
 
-  async function editorPathForPage(volume = state.volume, page = state.page) {
+  async function editorPathForPage(volume, page) {
     const key = `${volume}:${page}`;
     if (editorPathCache.has(key)) return editorPathCache.get(key);
     const link = await api(`/api/reader/link/${encodeURIComponent(volume)}/${encodeURIComponent(page)}`);
@@ -124,14 +103,13 @@
     return (crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^\w-]/g, "");
   }
 
-  function initMonaco(api) {
-    if (source) return source.editor;
-    monaco = api;
+  async function initMonaco() {
+    monaco = await core.loadMonaco();
     source = new MonacoController(monaco, byId("monacoEditor"), {
       scale: ui.editorScale(), dark: ui.isDark(), readOnly: true
     });
     tagEditor = new tagPanel.TagEditor(source);
-    bindReaderContextMenu(source.editor);
+    ui.initEditor(source.editor, insertTool);
     source.editor.onDidChangeCursorSelection(({ selection }) => {
       ui.setPosition(selection.positionLineNumber, selection.positionColumn);
       updateHistoryButtons();
@@ -159,23 +137,22 @@
           return opened && state.volume === volume && state.page === page;
         } };
       } };
-    return source.editor;
-  }
-
-  async function ensureEditorRuntime() {
-    initMonaco(await core.loadMonaco());
-    ui.renderTools(tags, attrs);
     updateHistoryButtons();
   }
 
   function normalizePage(value) {
-    if (value == null || String(value).trim() === "") return null;
-    const text = String(value).trim(), number = Number(text);
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    const number = Number(text);
     return Number.isSafeInteger(number) ? number : text;
   }
 
-  function pageCandidates(pages, target) {
-    return pages.filter(page => typeof target === "number" ? typeof page === "number" && page <= target : page === target);
+  function matchesPage(page, target) {
+    return typeof target === "number" ? typeof page === "number" && page <= target : page === target;
+  }
+
+  function previousPage(pages, target) {
+    return pages.findLast(page => matchesPage(page, target));
   }
 
   function currentVolume() {
@@ -200,22 +177,23 @@
   }
 
   function currentSource() {
-    if (state.mode !== "visual") return state.document.textFromEditor(source?.editor.getValue() || "");
+    if (state.mode !== "visual") return source?.editor.getValue() || "";
     const live = ui.getVisualDocument();
     if (!live?.body) return state.document.content;
     const parsed = new DOMParser().parseFromString(state.document.content, "text/html");
     // Parsing changes source formatting even without an edit. Compare bodies
     // in the same DOM representation before serializing a visual change.
-    if (parsed.body.innerHTML === live.body.innerHTML) return state.document.content;
-    parsed.body.innerHTML = live.body.innerHTML;
+    const html = live.body.innerHTML;
+    if (parsed.body.innerHTML === html) return state.document.content;
+    parsed.body.innerHTML = html;
     parsed.head.querySelectorAll("[data-reader-editor]").forEach((node) => node.remove());
     const doctype = parsed.doctype ? `<!DOCTYPE ${parsed.doctype.name}>` : "<!doctype html>";
     return `${doctype}\n${parsed.documentElement.outerHTML}`;
   }
 
-  function updateWorkingCopy(text = currentSource()) {
+  function updateWorkingCopy(text) {
     if (state.workspaceMode === "reader") return state.document.content;
-    text = state.document.textFromEditor(text);
+    text = state.document.textFromEditor(text ?? currentSource());
     state.document.update(text);
     if (state.mode === "visual") source.setValue(text, true, "reader.visual");
     markDirty();
@@ -280,21 +258,21 @@
   }
 
   async function loadPageOrPrevious(volume, requestedPage) {
-    const candidates = pageCandidates(volume.pages, requestedPage).reverse();
-
-    for (const page of candidates) {
+    for (let i = volume.pages.length - 1; i >= 0; i--) {
+      const page = volume.pages[i];
+      if (!matchesPage(page, requestedPage)) continue;
       try {
         const url = `/api/reader/page/${encodeURIComponent(volume.id)}/${encodeURIComponent(page)}`;
         const key = `${volume.id}:${page}`;
-        if (documents.has(key)) {
-          const document = documents.get(key);
+        let document = documents.get(key);
+        if (document) {
           await document.refresh();
           if (document.model && document.textFromEditor(document.model.getValue()) !== document.content)
             document.model.setValue(document.content);
           return { page, document, editorPath: editorPathCache.get(key) };
         }
         const data = await api(url);
-        const document = new DocumentModel({
+        document = new DocumentModel({
           ...data, api: monaco, uri: monaco.Uri.from({ scheme: "mew-reader", path: `/${volume.id}/${page}.html` }),
           onChange: current => { if (state.document === current) { markDirty(); updateHistoryButtons(); } },
           read: () => api(url),
@@ -317,14 +295,13 @@
     const volume = currentVolume();
     if (!volume) return;
     const index = volume.pages.indexOf(state.page);
-    const chapter = (volume.toc || []).findLast(item => typeof state.page === "number" ? typeof normalizePage(item.page) === "number" && normalizePage(item.page) <= state.page : normalizePage(item.page) === state.page);
+    const chapter = volume.toc?.findLast(item => matchesPage(normalizePage(item.page), state.page));
     ui.renderNavigation({
       filePath: editorPathCache.get(`${state.volume}:${state.page}`) || "",
       chapterTitle: chapter?.title || volume.title,
       chapterPage: chapter?.page,
       pageContext: t`${volume.shortTitle} · 第 ${state.page} 页`,
       pageTotal: volume.pages.at(-1) ?? 0,
-      pageIndex: index + 1,
       page: state.page,
       nextPage: volume.pages[index + 1],
       pdfPage: state.pdfPage ?? state.page,
@@ -350,10 +327,11 @@
     const previousDocument = state.document;
     const workingCopyRevision = previousDocument.revision;
     try {
-      const candidate = pageCandidates(volume.pages, requestedPage).at(-1);
-      const loaded = readerOnly
-        ? candidate == null ? null : { page: candidate, document: new DocumentModel({ editable: false }), editorPath: null }
-        : await loadPageOrPrevious(volume, requestedPage);
+      let loaded;
+      if (readerOnly) {
+        const page = previousPage(volume.pages, requestedPage);
+        if (page != null) loaded = { page, document: new DocumentModel({ editable: false }) };
+      } else loaded = await loadPageOrPrevious(volume, requestedPage);
       if (!loaded) throw new Error(t`第 ${requestedPage} 页及之前没有可用的网页文件`);
       if (revision !== state.navigationRevision) return true;
       if (!readerOnly && (previousDocument !== state.document || workingCopyRevision !== state.document.revision || state.document.dirty)) {
@@ -665,7 +643,7 @@
 
   function insertSourceTag(tag) {
     const { start, end } = source.selection();
-    const text = source.editor.getValue();
+    const text = state.document.snapshot.source;
     const operation = tagEditor.applyTag(tag);
     const removed = operation.text.length < operation.end - operation.start;
     const wrapped = tag.open + text.slice(start, end) + tag.close;
@@ -673,10 +651,15 @@
     return removed ? t`已移除` : replaced ? t`已替换` : t`已插入`;
   }
 
-  function applySourceEdit(text, start, end, selectStart, selectEnd = selectStart) {
+  function insertTool(item) {
+    if (item.open !== undefined) return editTag(item);
+    if (state.mode === "visual") return notify(t`属性按钮请在源代码模式使用`);
+    const { start, end } = source.selection();
+    const text = item.text + source.editor.getValue().slice(start, end);
     state.document.applyEdits([{ start, end, text }], { editor: source.editor, origin: "reader.edit", selections: [{ start, end: start }] });
-    source.setSelection(selectStart, selectEnd);
-    source?.focus();
+    const cursor = start + (item.cursorOffset ?? text.length);
+    source.setSelection(cursor);
+    source.focus();
   }
 
   function editTag(tag) {
@@ -727,6 +710,7 @@
   }
 
   async function init() {
+    const settingsReady = api("/api/reader/settings").catch(() => ({}));
     ui.init({
       theme: dark => { if (monaco) core.setMonacoTheme(monaco, dark); },
       editorScale: value => source?.setScale(value),
@@ -741,13 +725,6 @@
       beforePdfToc: async () => {
         updateWorkingCopy();
         return !state.document.dirty || await save();
-      },
-      tag: (index) => editTag(tags[index]),
-      attr: (index) => {
-        if (state.mode === "visual") return notify(t`属性按钮请在源代码模式使用`);
-        const attr = attrs[index], { start, end } = source.selection();
-        const selected = source.editor.getValue().slice(start, end);
-        applySourceEdit(attr.text + selected, start, end, start + (attr.cursorOffset ?? attr.text.length + selected.length));
       },
       visualInput: () => updateWorkingCopy(),
       visualDoubleClick: trimVisualWordSelection,
@@ -765,7 +742,7 @@
         updateWorkingCopy();
         // Several PDF pages can map to the same HTML file. Keep its working
         // copy instead of starting a redundant asynchronous reload.
-        if (pageCandidates(volume.pages, page).at(-1) === state.page) {
+        if (previousPage(volume.pages, page) === state.page) {
           if (pageChanged) {
             ++state.navigationRevision;
             ++locateRevision;
@@ -787,20 +764,18 @@
       },
       find: toggleFind,
       keyDown: handleKeyDown,
+      workspace: () => state.workspaceMode === "reader" ? restoreCombinedView() : enterSplitView(),
       beforeUnload: (event) => {
         if (state.workspaceMode === "reader" || !state.document.dirty) return;
         event.preventDefault();
         event.returnValue = "";
       }
-    });
+    }, settingsReady);
     try {
-      const [config, settings] = await Promise.all([
-        api("/api/reader/config"),
-        api("/api/reader/settings").catch(() => ({}))
-      ]);
+      const [config, settings] = await Promise.all([api("/api/reader/config"), settingsReady]);
       state.config = config;
       if (!initialParams.has("view")) state.workspaceMode = settings.splitView === true ? "reader" : "combined";
-      if (state.workspaceMode !== "reader") await ensureEditorRuntime();
+      if (state.workspaceMode !== "reader") await initMonaco();
       const requestedMode = initialParams.get("mode");
       if (requestedMode === "source" || requestedMode === "visual") state.mode = requestedMode;
       if (state.workspaceMode === "reader" && !state.syncSession) state.syncSession = newSession();
@@ -818,7 +793,7 @@
       if (state.workspaceMode === "reader" && state.config.editorAvailable) await enterSplitView();
     } catch (error) {
       ui.renderNavigation({
-        chapterTitle: t`载入失败`, chapterPage: null, pageContext: "", pageTotal: "", pageIndex: "",
+        chapterTitle: t`载入失败`, chapterPage: null, pageContext: "", pageTotal: "",
         page: "", volume: "", hasPrevious: false, hasNext: false, editable: false
       });
       notify(error.message, true);
@@ -840,7 +815,7 @@
     if (!origin || origin.volume !== state.volume) return;
     const requested = normalizePage(origin.pageLabel);
     if (requested == null) return;
-    const page = pageCandidates(currentVolume()?.pages || [], requested).at(-1);
+    const page = previousPage(currentVolume()?.pages || [], requested);
     if (page === state.page) return;
     updateWorkingCopy();
     if (state.document.dirty) {

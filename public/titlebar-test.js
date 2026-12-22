@@ -5,7 +5,6 @@
   const t = globalThis.MewTranslate || String.raw;
   const header = document.querySelector('body > header');
   if (!header || document.getElementById('titlebar-test-button')) return;
-  const reader = header.classList.contains('site-header');
   const style = document.createElement('style');
   style.textContent = `
     body > header #titlebar-test-button { flex: none; white-space: nowrap; }
@@ -39,8 +38,8 @@
   button.id = 'titlebar-test-button';
   button.type = 'button';
   button.setAttribute('aria-haspopup', 'dialog');
-  if (reader) header.querySelector('.topActions .menuPanel').append(button);
-  else header.querySelector('.inlineActions').append(button);
+  button.textContent = t`缩小标题栏`;
+  header.querySelector('.topActions .menuPanel').append(button);
 
   const dialog = document.createElement('dialog');
   dialog.id = 'titlebar-test-dialog';
@@ -48,7 +47,7 @@
   dialog.innerHTML = `
     <h2 id="titlebar-test-title">${t`缩小标题栏`}</h2>
     <p data-state role="status"></p>
-    <button type="button" data-close>${t`关闭`}</button>`;
+    <form method="dialog"><button>${t`关闭`}</button></form>`;
   document.body.append(dialog);
   const overlay = navigator.windowControlsOverlay;
   let installPrompt;
@@ -58,7 +57,6 @@
   function update() {
     const active = Boolean(overlay?.visible);
     document.documentElement.classList.toggle('titlebar-test-overlay', active);
-    button.textContent = t`缩小标题栏`;
     button.title = active ? t`标题栏已缩小；点击查看恢复方法` : t`选择使用应用窗口合并浏览器标题栏`;
     dialog.querySelector('[data-state]').textContent = active
       ? t`已开启。可在窗口菜单中恢复标题栏。`
@@ -70,17 +68,11 @@
     if (installPrompt) {
       const prompt = installPrompt;
       installPrompt = null;
-      try { await prompt.prompt(); }
-      catch {
-        update();
-        dialog.showModal();
-      }
-      return;
+      try { await prompt.prompt(); return; } catch {}
     }
     update();
     dialog.showModal();
   });
-  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
   window.addEventListener('beforeinstallprompt', event => {
     event.preventDefault();
     installPrompt = event;

@@ -35,14 +35,10 @@
     { id: "BR", label: "BR", shortcut: 'enter', text: "<br>", cursorOffset: 3, title: "Insert change line" },
     { id: "SUPdSUB", label: "SUP/SUB", text: "<sup></sup>/<sub></sub>", cursorOffset: 5, title: "Insert division" }
   ];
-  const tagMap = new Map([
-    ...tags
-      .filter(tag => tag.shortcut)
-      .map(tag => [tag.shortcut.toLowerCase(), tag]),
-    ...attrs
-      .filter(attr => attr.shortcut)
-      .map(attr => [attr.shortcut.toLowerCase(), attr])
-  ]);
+  const tagMap = new Map();
+  for (const item of [...tags, ...attrs]) {
+    if (item.shortcut) tagMap.set(item.shortcut.toLowerCase(), item);
+  }
   function tagForKeyEvent(event) {
     // Leave Alt+numpad available for Windows character-code input.
     if (event.altKey && (event.location === 3 || event.code?.startsWith("Numpad"))) return;
@@ -56,7 +52,10 @@
   class TagEditor {
     constructor(editor) {
       this.editor = editor.editor || editor;
-      this.document = this.editor.document || new DocumentModel({ text: this.editor.getValue() });
+    }
+
+    get document() {
+      return this.editor.document || (this.standalone ??= new DocumentModel({ text: this.editor.getValue() }));
     }
 
     buildTagEdit(start, end, tag) {
@@ -128,11 +127,12 @@
     applyTag(item) {
       const editor = this.editor;
       const tag = item.open !== undefined ? item : null;
-      if (editor.getModel && !editor.getModel()) return;
-      const text = editor.getValue(), selections = editor.selections?.() || (editor.getSelections() || []).map(selection => ({
-        start: editor.getModel().getOffsetAt(selection.getStartPosition()), end: editor.getModel().getOffsetAt(selection.getEndPosition())
+      const model = editor.getModel?.();
+      if (editor.getModel && !model) return;
+      const selections = editor.selections?.() || (editor.getSelections() || []).map(selection => ({
+        start: model.getOffsetAt(selection.getStartPosition()), end: model.getOffsetAt(selection.getEndPosition())
       }));
-      if (tag) this.document.update(text);
+      if (tag && !editor.document) this.document.update(editor.getValue());
       const source = tag ? "mew.tag" : "mew.attr";
       const operations = selections.map(({ start, end }) => tag ? this.buildTagEdit(start, end, tag) : {
         start, end, text: item.text, selectStart: item.cursorOffset ?? item.text.length,
@@ -144,9 +144,11 @@
         changes = [{ start: op.start, end: op.end, text: op.text }];
         cursors = [{ start: op.start + op.selectStart, end: op.start + op.selectEnd }];
       } else {
+        const index = tag && this.document.parse();
+        const text = index?.source;
         const edits = new Map(), targets = [];
         for (const operation of operations) {
-          const pair = tag && this.document.parse().tags.byStart.get(operation.start);
+          const pair = index?.tags.byStart.get(operation.start);
           const inner = pair && text.slice(pair.openEnd, pair.closeStart);
           const inline = pair && blockTagNames.has(pair.name) && inlineTagIds.has(tag?.id) &&
             operation.text === text.slice(pair.start, pair.openEnd) + tag.open + inner + tag.close + text.slice(pair.closeStart, pair.end);
@@ -179,7 +181,7 @@
       });
       const Selection = editor.getSelection().constructor;
       const range = (start, end) => {
-        const a = editor.getModel().getPositionAt(start), b = editor.getModel().getPositionAt(end);
+        const a = model.getPositionAt(start), b = model.getPositionAt(end);
         return new Selection(a.lineNumber, a.column, b.lineNumber, b.column);
       };
       const select = () => cursors.map(({ start, end }) => range(start, end));
@@ -215,6 +217,37 @@
     return result;
   };
 
+  function bindScaleInput(input, commit, restore) {
+    input.addEventListener("change", commit);
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); commit(); input.select(); }
+      else if (event.key === "Escape") { event.preventDefault(); restore(); input.blur(); }
+    });
+  }
+
+  function renderTools(bar, onTag, onNavigate, reader = false) {
+    const buttons = (items, key, className) => items.map((item, index) =>
+      makeButton(item.label, item.title, reader ? "" : className, { [key]: index }));
+    const navigation = (direction, id, label, title) => {
+      const button = makeButton(label, title, reader ? "tag-page-button" : "tag attrTag tagFileNav",
+        { [reader ? "pageAdjacent" : "nav"]: direction });
+      button.id = id;
+      return button;
+    };
+    const tagKey = reader ? "tag" : "i";
+    bar.replaceChildren(...buttons(tags, tagKey, "tag"), node("span", "spacer"),
+      ...buttons(attrs, "attr", "tag attrTag"), node("span", "spacer"),
+      reader ? navigation(-1, "tagPrevBtn", "← Prev", "Prev") : navigation(-1, "tagPrevFileBtn", "←", t`上一文件 · 自动保存`),
+      reader ? navigation(1, "tagNextPageBtn", "Next →", "Next") : navigation(1, "tagNextFileBtn", "→", t`下一文件 · 自动保存`));
+    bar.onclick = event => {
+      const data = event.target.closest("button")?.dataset;
+      if (!data) return;
+      if (tagKey in data) onTag(tags[data[tagKey]]);
+      else if ("attr" in data) onTag(attrs[data.attr]);
+      else onNavigate(Number(data.pageAdjacent ?? data.nav));
+    };
+  }
+
   function mount(options = {}) {
     const content = typeof options.content === "string" ? document.querySelector(options.content) : options.content;
     const host = typeof options.host === "string" ? document.querySelector(options.host) : options.host;
@@ -222,7 +255,8 @@
     let stored = {};
     try { stored = JSON.parse(localStorage.getItem(options.storageKey) || "{}") || {}; } catch {}
     const oldPanel = stored.tagBar || stored.tagPanel || stored;
-    const state = Object.assign({ dock: "editor-top", x: 60, y: 96, w: 520, scale: 1 }, oldPanel);
+    const defaults = { dock: "editor-top", x: 60, y: 96, w: 520 };
+    const state = { ...defaults, ...oldPanel };
     delete state.h; // Ignore heights saved before automatic content sizing.
     if (state.dock === "top") state.dock = "editor-top";
     if (state.dock === "bottom") state.dock = "editor-bottom";
@@ -286,10 +320,7 @@
       group.querySelector('[data-scale-action="smaller"]').disabled = value <= MIN_SCALE;
       group.querySelector('[data-scale-action="larger"]').disabled = value >= MAX_SCALE;
       if (target === "editor") options.setEditorScale?.(editorScale);
-      else {
-        panel.style.setProperty("--fp-scale", state.scale);
-
-      }
+      else panel.style.setProperty("--fp-scale", state.scale);
     };
     const updateWindowDock = () => {
       const chrome = chromeHeights();
@@ -301,7 +332,6 @@
       document.documentElement.style.setProperty("--window-dock-bottom", `${bottom}px`);
       snapTop.style.top = `${chrome.header + top}px`;
       snapBottom.style.bottom = `${chrome.footer + bottom}px`;
-      options.onLayout?.();
     };
     const clampFloating = () => {
       if (state.dock !== "floating") return;
@@ -315,10 +345,13 @@
       state.y = clamp(state.y, chrome.header, innerHeight - chrome.footer - (options.keepFloatingInViewport ? height : 28));
       Object.assign(panel.style, { left: `${state.x}px`, top: `${state.y}px`, width: `${state.w}px` });
     };
-    const apply = () => {
-      panel.className = `float-panel auto-height ${state.dock === "floating" ? "floating" : `dock-${state.dock}`}`;
+    const updateHost = () => {
       host.classList.toggle("bar-bottom", !panel.hidden && state.dock === "editor-bottom");
       host.classList.toggle("bar-fixed", panel.hidden || state.dock.startsWith("window-") || state.dock === "floating");
+    };
+    const apply = () => {
+      panel.className = `float-panel auto-height ${state.dock === "floating" ? "floating" : `dock-${state.dock}`}`;
+      updateHost();
       panel.style.left = panel.style.top = panel.style.right = panel.style.bottom = panel.style.width = "";
       updateScale("tag");
       clampFloating();
@@ -387,11 +420,11 @@
     for (const input of actions.querySelectorAll("[data-scale-input]")) {
       const restore = () => updateScale(input.dataset.scaleInput);
       const commit = () => { const match = input.value.trim().match(/^(\d+(?:\.\d+)?)\s*%?$/); const percent = match ? Number(match[1]) : NaN; if (percent >= 80 && percent <= 160) setScale(input.dataset.scaleInput, percent / 100); else restore(); };
-      input.addEventListener("focus", () => input.select()); input.addEventListener("change", commit);
-      input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); commit(); input.select(); } else if (event.key === "Escape") { event.preventDefault(); restore(); input.blur(); } });
+      bindScaleInput(input, commit, restore);
+      input.addEventListener("focus", () => input.select());
       input.addEventListener("dblclick", () => { setScale(input.dataset.scaleInput, 1); input.select(); });
     }
-    header.addEventListener("dblclick", event => { if (event.target.closest(".fp-actions,button")) return; Object.assign(state, { dock: "editor-top", x: 60, y: 96, w: 520 }); apply(); save(); });
+    header.addEventListener("dblclick", event => { if (event.target.closest(".fp-actions,button")) return; Object.assign(state, defaults); apply(); save(); });
     let lastScaleTarget = "editor";
     actions.addEventListener("pointerdown", event => { const group = event.target.closest("[data-scale-target]"); if (group) lastScaleTarget = group.dataset.scaleTarget; }, true);
     const bindShortcuts = (targetDocument, fixedTarget = null) => {
@@ -401,8 +434,8 @@
         }
         const wheel = event.type === "wheel";
         if (!(event.ctrlKey || event.metaKey) || (!wheel && event.altKey)) return;
-        const direction = wheel ? (event.deltaY < 0 ? 1 : -1) : ["Equal", "NumpadAdd"].includes(event.code) || event.key === "+" ? 1 : ["Minus", "NumpadSubtract"].includes(event.code) || event.key === "-" ? -1 : 0;
-        if (!direction) return;
+        const direction = wheel ? -Math.sign(event.deltaY) : ["Equal", "NumpadAdd"].includes(event.code) || event.key === "+" ? 1 : ["Minus", "NumpadSubtract"].includes(event.code) || event.key === "-" ? -1 : 0;
+        if (!direction || (!fixedTarget && options.handlePdfScaleShortcut?.(event, direction))) return;
         const target = fixedTarget || (event.target.closest?.(".float-panel") ? "tag" : event.target.closest?.(options.editorSelector || "#monacoEditor,#visualEditor") ? "editor" : wheel ? null : lastScaleTarget);
         if (!target) return;
         lastScaleTarget = target; event.preventDefault(); if (!wheel) event.stopPropagation(); setScale(target, (target === "editor" ? editorScale : state.scale) + direction * .1);
@@ -411,18 +444,16 @@
       targetDocument.addEventListener("keydown", shortcut, true);
     };
     bindShortcuts(document);
-    if (options.editorReadyEvent) window.addEventListener(options.editorReadyEvent, event => {
-      if (event.detail?.document) bindShortcuts(event.detail.document, "editor");
-    });
     updateScale("editor"); apply();
-    new ResizeObserver(() => {
-      clampFloating();
-      updateWindowDock();
-    }).observe(panel);
-    window.addEventListener("resize", () => { clampFloating(); updateWindowDock(); });
-    window.addEventListener(options.chromeResizeEvent || "reader-chrome-resize", updateWindowDock);
-    for (const eventName of options.layoutEvents || []) window.addEventListener(eventName, updateWindowDock);
-    window.addEventListener("mew-tag-panel-reset", () => { editorScale = 1; Object.assign(state, { dock: "editor-top", x: 60, y: 96, w: 520, scale: 1 }); updateScale("editor"); apply(); save(); options.onScaleChange?.({ editorScale, tagScale: state.scale }); });
+    const resize = () => { clampFloating(); updateWindowDock(); };
+    new ResizeObserver(resize).observe(panel);
+    window.addEventListener("resize", resize);
+    const reset = () => {
+      editorScale = 1;
+      Object.assign(state, defaults, { scale: 1 });
+      updateScale("editor"); apply(); save();
+      options.onScaleChange?.({ editorScale, tagScale: state.scale });
+    };
     const toggle = document.getElementById("tagPanelToggle");
     if (toggle) {
       toggle.title = panel.hidden ? t`打开标签编辑框（Ctrl+Alt+M）` : t`隐藏标签编辑框（Ctrl+Alt+M）`;
@@ -430,8 +461,7 @@
     }
     const setVisible = visible => {
       panel.hidden = !visible;
-      host.classList.toggle("bar-bottom", visible && state.dock === "editor-bottom");
-      host.classList.toggle("bar-fixed", !visible || state.dock.startsWith("window-") || state.dock === "floating");
+      updateHost();
       if (toggle) {
         toggle.textContent = t`${visible ? t`隐藏` : t`打开`}标签编辑框`;
         toggle.setAttribute("aria-expanded", String(visible));
@@ -439,10 +469,7 @@
       updateWindowDock();
     };
     toggle?.addEventListener("click", () => setVisible(panel.hidden));
-    const boundEditors = new WeakSet();
     const bindMenu = editor => {
-      if (boundEditors.has(editor)) return;
-      boundEditors.add(editor);
       const actions = [editor.addAction({
         id: "mew.tag-panel.visible", label: t`显示／隐藏标签面板`,
         contextMenuGroupId: "mew.tag-panel.settings", contextMenuOrder: 1,
@@ -457,9 +484,7 @@
         subscription.dispose();
       });
     };
-    window.addEventListener("mew-monaco-ready", event => bindMenu(event.detail.editor));
-    for (const editor of window.monaco?.editor.getEditors() || []) bindMenu(editor);
-    return { panel, setDock, setScale, setVisible, state,
+    return { panel, bindMenu, bindShortcuts, reset, updateWindowDock, setDock, setScale, setVisible, state,
       restoreScales(settings) {
         for (const target of ["editor", "tag"]) {
           const scale = settings[`${target}Scale`];
@@ -697,7 +722,7 @@
       if (element) api.postMessage({ type: element.dataset.type, id: element.dataset.id });
     });
   }
-  const api = { mount, tags, attrs, tagMap, tagForKeyEvent, blockTagNames, TagEditor, renderBar, mountWebview, TagBarViewProvider };
+  const api = { mount, renderTools, bindScaleInput, tags, attrs, tagMap, tagForKeyEvent, blockTagNames, TagEditor, renderBar, mountWebview, TagBarViewProvider };
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     window.MewTagPanel = api;
