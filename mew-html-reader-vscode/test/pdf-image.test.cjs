@@ -12,7 +12,7 @@ function fixture(images) {
     createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
     putImageData: value => { pixels = Array.from(value.data); }
   }), toBlob: callback => callback({ width: canvas.width, height: canvas.height, pixels }) };
-  const context = vm.createContext({ config: { pdfjs: {
+  const context = vm.createContext({ t: require('../i18n.js'), config: { pdfjs: {
     OPS: { paintImageXObject: 1, paintImageXObjectRepeat: 2, paintInlineImageXObject: 3 },
     ImageKind: { GRAYSCALE_1BPP: 1, RGB_24BPP: 2, RGBA_32BPP: 3 }
   } }, document: { createElement: () => canvas } });

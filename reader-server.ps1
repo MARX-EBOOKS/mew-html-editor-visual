@@ -1,1 +1,1 @@
-node reader-server.js -p 17000
+node reader-server.js -p 17000 @args

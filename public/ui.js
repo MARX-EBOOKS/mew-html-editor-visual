@@ -1,5 +1,6 @@
 // index.html UI: layout, tree, tabs, preview, theme and workbench controls.
 (() => {
+  const t = globalThis.MewTranslate || String.raw;
   const byId = id => document.getElementById(id);
   const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -46,7 +47,7 @@
         root.classList.toggle(`${name}-pane-closed`, !open);
         pane.hidden = !open;
         splitter.hidden = !open;
-        toggle.textContent = `${open ? '隐藏' : '显示'}${name === 'tree' ? '文件树' : '预览'}`;
+        toggle.textContent = t`${open ? t`隐藏` : t`显示`}${name === 'tree' ? t`文件树` : t`预览`}`;
         toggle.setAttribute('aria-pressed', String(open));
         splitter.setAttribute('aria-valuemin', min);
         splitter.setAttribute('aria-valuemax', max);
@@ -241,7 +242,7 @@
         renderedText = nextText;
         retryDelay = 1000;
       } catch (error) {
-        notify(`文件树加载失败：${error.message}`);
+        notify(t`文件树加载失败：${error.message}`);
         clearTimeout(refreshTimer);
         refreshTimer = setTimeout(refresh, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 10000);
@@ -301,8 +302,8 @@
       '<span class="spacer"></span>',
       ...attrs.map((attr, index) => `<button class="tag attrTag" data-attr="${index}" title="${escapeHtml(attr.title)}">${escapeHtml(attr.label)}</button>`),
       '<span class="spacer"></span>',
-      '<button id="tagPrevFileBtn" class="tag attrTag tagFileNav" data-nav="-1" title="上一文件 · 自动保存">←</button>',
-      '<button id="tagNextFileBtn" class="tag attrTag tagFileNav" data-nav="1" title="下一文件 · 自动保存">→</button>'
+      `<button id="tagPrevFileBtn" class="tag attrTag tagFileNav" data-nav="-1" title="${t`上一文件 · 自动保存`}">←</button>`,
+      `<button id="tagNextFileBtn" class="tag attrTag tagFileNav" data-nav="1" title="${t`下一文件 · 自动保存`}">→</button>`
     ].join('');
     byId('tagBar').onclick = event => {
       const tag = event.target.closest('button[data-i]');
@@ -328,18 +329,18 @@
         onEditorScale(scale);
       },
       onScaleChange(patch) {
-        if (settingsLoaded) fetch('/api/reader/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => notify('无法保存缩放设置', true));
+        if (settingsLoaded) fetch('/api/reader/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => notify(t`无法保存缩放设置`, true));
       },
       editorSelector: '#monacoEditor'
     });
     if (readerLinked) {
       try {
         const response = await fetch('/api/reader/settings');
-        if (!response.ok) throw new Error('无法读取缩放设置');
+        if (!response.ok) throw new Error(t`无法读取缩放设置`);
         const settings = await response.json();
         tagPanel.restoreScales(settings);
         settingsLoaded = true;
-      } catch { notify('无法读取缩放设置', true); }
+      } catch { notify(t`无法读取缩放设置`, true); }
     }
   }
 
@@ -357,7 +358,7 @@
   function renderDocumentState(document, documents) {
     footer.setAvailable(Boolean(document), Boolean(document));
     const tagTitle = byId('tagPanelTitle');
-    tagTitle.textContent = document ? `标签 · ${fileLabel(document.path)}` : '标签';
+    tagTitle.textContent = document ? t`标签 · ${fileLabel(document.path)}` : t`标签`;
     tagTitle.title = document?.path || '';
     byId('tagPrevFileBtn').disabled = !document;
     byId('tagNextFileBtn').disabled = !document;
@@ -402,7 +403,7 @@
   }
 
   function askClose(document) {
-    byId('closeMessage').textContent = `${document.path} 有未保存的修改，是否保存？`;
+    byId('closeMessage').textContent = t`${document.path} 有未保存的修改，是否保存？`;
     const dialog = byId('closeDialog');
     return new Promise(resolve => {
       dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
@@ -415,9 +416,9 @@
     const dialog = byId('fileDialog');
     const form = byId('fileDialogForm');
     const input = byId('fileNameInput');
-    byId('fileDialogTitle').textContent = mode === 'new' ? '新建文件' : '另存为';
-    byId('fileDialogSubmit').textContent = mode === 'new' ? '创建' : '保存';
-    byId('fileDialogDirectory').textContent = directory || '工作区根目录';
+    byId('fileDialogTitle').textContent = mode === 'new' ? t`新建文件` : t`另存为`;
+    byId('fileDialogSubmit').textContent = mode === 'new' ? t`创建` : t`保存`;
+    byId('fileDialogDirectory').textContent = directory || t`工作区根目录`;
     byId('fileDialogError').textContent = '';
     input.value = initialName;
     return new Promise(resolve => {
@@ -433,10 +434,10 @@
         event.preventDefault();
         const name = input.value.trim();
         let error = '';
-        if (!name) error = '请输入文件名。';
-        else if (name === '.' || name === '..' || /[\\/:*?"<>|\u0000-\u001f]/.test(name)) error = '文件名不能包含路径或 Windows 保留字符。';
-        else if (/[. ]$/.test(name)) error = '文件名不能以空格或句点结尾。';
-        else if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) error = '这是 Windows 保留文件名。';
+        if (!name) error = t`请输入文件名。`;
+        else if (name === '.' || name === '..' || /[\\/:*?"<>|\u0000-\u001f]/.test(name)) error = t`文件名不能包含路径或 Windows 保留字符。`;
+        else if (/[. ]$/.test(name)) error = t`文件名不能以空格或句点结尾。`;
+        else if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) error = t`这是 Windows 保留文件名。`;
         if (error) { byId('fileDialogError').textContent = error; input.focus(); return; }
         dialog.close();
         finish(name);
@@ -595,8 +596,8 @@
     byId, notify, tree, mountTagPanel, editorScale, renderTabs, renderDocumentState,
     themeColors, renderPreview, clearPreview, setTheme, askClose, askFileName, bindWorkbench,
     isDark() { return document.body.classList.contains('dark'); },
-    setReaderLinkedTitle() { document.title = 'MEW Monaco Editor · 阅读器联控'; },
+    setReaderLinkedTitle() { document.title = t`MEW Monaco Editor · 阅读器联控`; },
     setLanguage, setPosition,
-    showMonacoError(error) { notify(`Monaco 加载失败：${error.message || error}`, true); }
+    showMonacoError(error) { notify(t`Monaco 加载失败：${error.message || error}`, true); }
   };
 })();

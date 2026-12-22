@@ -1,3 +1,4 @@
+const t = require("./i18n.js");
 const vscode = require("vscode");
 const path = require("node:path");
 const { readFile: readLocalFile, stat: statLocalFile } = require("node:fs/promises");
@@ -29,7 +30,7 @@ function pdfHtml(webview, context, pdfUri) {
     displaySettings: context.globalState.get("mewReader.pdfDisplaySettings.v1", {})
   };
   const encoded = escapeHtml(JSON.stringify(config));
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${webview.cspSource} blob: data:; img-src ${webview.cspSource} blob: data:; font-src ${webview.cspSource} data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'nonce-${nonce}' 'wasm-unsafe-eval'; worker-src ${webview.cspSource} blob:"><meta id="reader-config" data-config="${encoded}"><link rel="stylesheet" href="${at("vendor", "pdfjs", "web", "pdf_viewer.css")}"><link rel="stylesheet" href="${at("reader-pdf.css")}"><link rel="stylesheet" href="${at("pdfdiff", "replacement-review.css")}"><title>MEW PDF</title></head><body><svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><header id="tools"><strong id="title">MEW PDF</strong><div class="tool-group"><button id="tocButton" hidden aria-controls="tocPanel" aria-expanded="false">目录</button><button id="direction" title="切换左右/上下翻页">左右翻页</button><button id="settings" title="调整扫描件颜色">显示设置</button></div><div class="tool-group page-tools"><button id="previous" title="上一页" aria-label="上一页">‹</button><input id="pageNumber" type="text" value="1" aria-label="PDF 页码或页码标签"><span>/</span><output id="pageCount">0</output><button id="next" title="下一页" aria-label="下一页">›</button></div><div class="tool-group zoom-tools"><button id="minus" title="缩小">−</button><input id="zoom" value="页宽" aria-label="PDF 缩放"><button id="plus" title="放大">＋</button></div><details><summary>差异审阅</summary><div id="replacementFeatures"></div></details><button id="copyImage" title="复制本页像素尺寸最大的内嵌原图">复制本页图片</button></header><aside id="tocPanel" hidden aria-label="PDF 目录"><header><strong>目录</strong><button id="tocClose" aria-label="关闭目录">×</button></header><ol id="tocList"></ol></aside><div id="stage" lang="und"><div id="viewer" class="pdfViewer"></div></div><p id="status">等待 HTML 页面…</p><dialog id="settingsDialog"><form method="dialog"><header><strong>扫描件显示设置</strong><button value="close" aria-label="关闭">×</button></header><label>亮度 <output id="brightnessValue">100%</output><input id="brightness" type="range" min="50" max="160" value="100"></label><label>背景色 <input id="paper" type="color" value="#ffffff"></label><label>文字色 <input id="ink" type="color" value="#000000"></label><label class="toggle"><input id="invert" type="checkbox">反色</label><footer><button id="reset" type="button">恢复默认</button><button value="close">完成</button></footer></form></dialog><script type="module" nonce="${nonce}" src="${at("reader-pdf.js")}"></script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${webview.cspSource} blob: data:; img-src ${webview.cspSource} blob: data:; font-src ${webview.cspSource} data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'nonce-${nonce}' 'wasm-unsafe-eval'; worker-src ${webview.cspSource} blob:"><meta id="reader-config" data-config="${encoded}"><link rel="stylesheet" href="${at("vendor", "pdfjs", "web", "pdf_viewer.css")}"><link rel="stylesheet" href="${at("reader-pdf.css")}"><link rel="stylesheet" href="${at("pdfdiff", "replacement-review.css")}"><title>MEW PDF</title></head><body><svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><header id="tools"><strong id="title">MEW PDF</strong><div class="tool-group"><button id="tocButton" hidden aria-controls="tocPanel" aria-expanded="false">目录</button><button id="direction" title="切换左右/上下翻页">左右翻页</button><button id="settings" title="调整扫描件颜色">显示设置</button></div><div class="tool-group page-tools"><button id="previous" title="上一页" aria-label="上一页">‹</button><input id="pageNumber" type="text" value="1" aria-label="PDF 页码或页码标签"><span>/</span><output id="pageCount">0</output><button id="next" title="下一页" aria-label="下一页">›</button></div><div class="tool-group zoom-tools"><button id="minus" title="缩小">−</button><input id="zoom" value="页宽" aria-label="PDF 缩放"><button id="plus" title="放大">＋</button></div><details><summary>差异审阅</summary><div id="replacementFeatures"></div></details><button id="copyImage" title="复制本页像素尺寸最大的内嵌原图">复制本页图片</button></header><aside id="tocPanel" hidden aria-label="PDF 目录"><header><strong>目录</strong><button id="tocClose" aria-label="关闭目录">×</button></header><ol id="tocList"></ol></aside><div id="stage" lang="und"><div id="viewer" class="pdfViewer"></div></div><p id="status">等待 HTML 页面…</p><dialog id="settingsDialog"><form method="dialog"><header><strong>扫描件显示设置</strong><button value="close" aria-label="关闭">×</button></header><label>亮度 <output id="brightnessValue">100%</output><input id="brightness" type="range" min="50" max="160" value="100"></label><label>背景色 <input id="paper" type="color" value="#ffffff"></label><label>文字色 <input id="ink" type="color" value="#000000"></label><label class="toggle"><input id="invert" type="checkbox">反色</label><footer><button id="reset" type="button">恢复默认</button><button value="close">完成</button></footer></form></dialog><script nonce="${nonce}" data-language="${t.language}" src="${at("i18n.js")}"></script><script type="module" nonce="${nonce}" src="${at("reader-pdf.js")}"></script></body></html>`;
 }
 
 
@@ -45,7 +46,7 @@ function restorePdfTabs(context, reader) {
         if (reader.panel || reader.resolvingPdf || !vscode.window.tabGroups.all.includes(group) || !group.tabs.includes(tab)) continue;
         // Keep the group (including its auxiliary window) alive while replacing
         // its last tab. The placeholder never owns document data.
-        const holder = vscode.window.createWebviewPanel("mewReader.restoring", "正在恢复 PDF…",
+        const holder = vscode.window.createWebviewPanel("mewReader.restoring", t`正在恢复 PDF…`,
           { viewColumn: group.viewColumn, preserveFocus: true }, {});
         try {
           if (!await vscode.window.tabGroups.close(tab, true)) continue;
@@ -82,7 +83,7 @@ async function openSiblingFile(direction) {
   if (await reader.navigate(direction)) return;
   const current = activeFile();
   if (!current || current.uri.scheme === "untitled") {
-    vscode.window.showInformationMessage("请先打开一个已保存的文件。");
+    vscode.window.showInformationMessage(t`请先打开一个已保存的文件。`);
     return;
   }
 
@@ -320,7 +321,7 @@ class ReaderController {
 
   async open() {
     const uri = activeFile()?.uri;
-    if (!uri || !(await this.sync(uri, true))) return vscode.window.showInformationMessage("当前文件没有可用的对应 PDF，可继续使用标签插入功能。");
+    if (!uri || !(await this.sync(uri, true))) return vscode.window.showInformationMessage(t`当前文件没有可用的对应 PDF，可继续使用标签插入功能。`);
     if (this.panel && sameUri(this.panelPdfUri, this.current.volume.pdfUri)) {
       this.panel.reveal(this.panel.viewColumn, false);
     } else {
@@ -390,7 +391,7 @@ class ReaderController {
         await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
         await vscode.commands.executeCommand("workbench.action.enableCompactAuxiliaryWindow");
       }
-      catch { vscode.window.showWarningMessage("MEW Reader：当前 VS Code 不支持自动把 PDF 页签移到新窗口，已保留在右侧。"); }
+      catch { vscode.window.showWarningMessage(t`MEW Reader：当前 VS Code 不支持自动把 PDF 页签移到新窗口，已保留在右侧。`); }
     }
   }
 
@@ -435,7 +436,7 @@ class ReaderController {
         panel.reveal(undefined, false);
         focusReaderWindow().catch(this.report);
       }
-      if (message?.type === "copyImageError") vscode.window.showErrorMessage(`复制图片失败：${String(message.error)}`);
+      if (message?.type === "copyImageError") vscode.window.showErrorMessage(t`复制图片失败：${String(message.error)}`);
       if (message?.type === "pdfDataRequest" && Number.isSafeInteger(message.id) && pdfUri?.scheme === "file") {
         reading ||= statLocalFile(pdfUri.fsPath).then(info => info.size <= 128 * 1024 * 1024
           ? readLocalFile(pdfUri.fsPath, { signal: readController.signal }) : null);
@@ -518,7 +519,7 @@ class ReaderController {
     const raw = await vscode.workspace.fs.readFile(configUri);
     let json;
     try { json = JSON.parse(Buffer.from(raw).toString("utf8")); }
-    catch (error) { throw new Error(`${configUri.fsPath || configUri.path} 不是有效 JSON：${error.message}`); }
+    catch (error) { throw new Error(t`${configUri.fsPath || configUri.path} 不是有效 JSON：${error.message}`); }
     const base = vscode.Uri.joinPath(configUri, "..");
     for (const spec of normalizedVolumes(json)) {
       const directoryUri = resolveUri(vscode, base, spec.directory);

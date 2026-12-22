@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = getRoot();
 const PUBLIC = path.join(__dirname, "public");
+const LANGUAGE = argValue(["--lang"]) || process.env.MEW_LANG;
 const MONACO = existsSync(path.join(__dirname, "monaco", "min", "vs", "loader.js"))
   ? path.join(__dirname, "monaco") : path.join(__dirname, "node_modules", "monaco-editor");
 const MEWDE = path.join(ROOT, "mewde.css");
@@ -150,6 +151,10 @@ async function staticFile(res, pathname) {
     const full = path.resolve(assetRoot, "." + decodeURIComponent(assetPath));
     if (!full.startsWith(assetRoot + path.sep)) return send(res, 403, "Forbidden", "text/plain");
     const ext = path.extname(full).toLowerCase();
+    if (LANGUAGE && full === path.join(PUBLIC, "i18n.js")) {
+      const source = await fs.readFile(full, "utf8");
+      return send(res, 200, `document.currentScript.dataset.language = ${JSON.stringify(LANGUAGE)};\n${source}`, TYPES[".js"]);
+    }
     send(res, 200, await fs.readFile(full), TYPES[ext] || (ext === ".ttf" ? "font/ttf" : "application/octet-stream"));
   } catch {
     send(res, 404, "Not found", "text/plain");

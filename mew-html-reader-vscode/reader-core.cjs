@@ -1,3 +1,4 @@
+const t = require("./i18n.js");
 const path = require("node:path");
 
 function sameUri(one, other) {
@@ -37,7 +38,7 @@ function validateReviewEdits(source, values) {
     const edit = edits[i], previous = edits[i - 1];
     if (!Number.isInteger(edit.start) || !Number.isInteger(edit.end) || edit.start < 0 || edit.end < edit.start || edit.end > source.length || typeof edit.text !== 'string'
       || previous && (edit.start < previous.end || edit.start === previous.start)
-      || edit.expected !== undefined && source.slice(edit.start, edit.end) !== edit.expected) throw new Error('无效或重叠的替换范围。');
+      || edit.expected !== undefined && source.slice(edit.start, edit.end) !== edit.expected) throw new Error(t`无效或重叠的替换范围。`);
   }
   return edits;
 }
@@ -88,7 +89,7 @@ function normalizedVolumes(config) {
     const explicitPages = Array.isArray(pages.list) ? pages.list : Array.isArray(volume.pages) ? volume.pages : [];
     const pdf = volume.pdf?.file ?? volume.pdf ?? config.pdf?.file ?? config.pdf;
     if (!pdf) return [];
-    if (!pattern) throw new Error(`卷册 ${id} 缺少 pages.pattern/pagePattern`);
+    if (!pattern) throw new Error(t`卷册 ${id} 缺少 pages.pattern/pagePattern`);
     return [{
       id,
       title: String(volume.title ?? config.title ?? `PDF ${id}`),
@@ -147,7 +148,7 @@ async function findConfig(vscode, uri) {
   if (setting) {
     const base = workspaceFolder?.uri || vscode.Uri.joinPath(uri, "..");
     const candidate = resolveUri(vscode, base, setting);
-    try { await vscode.workspace.fs.stat(candidate); return candidate; } catch { throw new Error(`找不到配置文件：${candidate.fsPath || candidate.path}`); }
+    try { await vscode.workspace.fs.stat(candidate); return candidate; } catch { throw new Error(t`找不到配置文件：${candidate.fsPath || candidate.path}`); }
   }
   let directory = vscode.Uri.joinPath(uri, "..");
   const stop = workspaceFolder?.uri;

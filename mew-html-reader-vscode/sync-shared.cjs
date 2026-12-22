@@ -8,5 +8,5 @@ function sync(file, source) {
     if (!readFileSync(target).equals(source)) throw new Error(`${file} 已过期，请运行 npm run sync。`);
   } else writeFileSync(target, source);
 }
-for (const file of ['tag-panel.js', 'pdfdiff/pdf-connection.js', 'pdfdiff/pdf-review-provider.js', 'pdfdiff/pdf-selection-diff.js'])
+for (const file of ['i18n.js', 'tag-panel.js', 'pdfdiff/pdf-connection.js', 'pdfdiff/pdf-review-provider.js', 'pdfdiff/pdf-selection-diff.js'])
   sync(file, readFileSync(path.join(__dirname, '..', 'public', file)));

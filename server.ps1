@@ -1,1 +1,1 @@
-node server.js -p 17000
+node server.js -p 17000 @args

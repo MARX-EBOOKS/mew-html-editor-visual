@@ -1,3 +1,4 @@
+const t = typeof module === "object" && module.exports ? require("../i18n.js") : globalThis.MewTranslate || String.raw;
 // VS Code owns source UI and edits; PdfLocator supplies every candidate.
 if (typeof module === 'object' && module.exports) {
   const vscode = require('vscode');
@@ -47,17 +48,17 @@ if (typeof module === 'object' && module.exports) {
       if (!edits.length) return false;
       const editor = source.editors()[0] || await vscode.window.showTextDocument(document, { preserveFocus: true, preview: true });
       await source.document({ uri: document.uri.toString(true), version });
-      if (document.getText() !== before) throw new Error('原文已变化，请重新审阅。');
+      if (document.getText() !== before) throw new Error(t`原文已变化，请重新审阅。`);
       if (!await editor.edit(builder => {
         for (const value of edits) builder.replace(new vscode.Range(document.positionAt(value.start), document.positionAt(value.end)), value.text);
-      }, { undoStopBefore: true, undoStopAfter: true })) throw new Error('无法修改当前文件。');
+      }, { undoStopBefore: true, undoStopAfter: true })) throw new Error(t`无法修改当前文件。`);
       return true;
     }
     async function preview(before, after) {
       previews.clear();
       const id = ++token, left = vscode.Uri.parse(`mew-review:/${id}/before.html`), right = vscode.Uri.parse(`mew-review:/${id}/after.html`);
       previews.set(left.toString(), before); previews.set(right.toString(), after);
-      await vscode.commands.executeCommand('vscode.diff', left, right, 'PDF 修改预览', { preserveFocus: true });
+      await vscode.commands.executeCommand('vscode.diff', left, right, t`PDF 修改预览`, { preserveFocus: true });
     }
     async function runPlan(requestToken, index, action) {
       const saved = plans, plan = saved?.items[index];
@@ -93,8 +94,8 @@ if (typeof module === 'object' && module.exports) {
       provideCodeActions(document, range) {
         const actions = [];
         for (const { plan, index } of matches(document, document.offsetAt(range.start), document.offsetAt(range.end))) {
-          const label = plan.title || plan.edits.map(value => value.text || '删除此处文字').join('、');
-          for (const [action, title] of [['apply', label], ['preview', '预览替换']]) {
+          const label = plan.title || plan.edits.map(value => value.text || t`删除此处文字`).join('、');
+          for (const [action, title] of [['apply', label], ['preview', t`预览替换`]]) {
             const value = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
             value.command = { command: 'mewReader.reviewPlan', title, arguments: [plans.token, index, action] };
             actions.push(value);
@@ -116,9 +117,9 @@ if (typeof module === 'object' && module.exports) {
           if (range.start.line !== range.end.line) continue;
           const after = replacementText(before, edits, start, end);
           if (/[\r\n]/.test(after)) continue;
-          const item = new vscode.CompletionItem(after || '删除此处文字', vscode.CompletionItemKind.Text);
+          const item = new vscode.CompletionItem(after || t`删除此处文字`, vscode.CompletionItemKind.Text);
           item.range = range; item.insertText = after; item.sortText = '0000';
-          item.filterText = before.slice(start, offset); item.detail = plan.label || 'PDF 对照替换';
+          item.filterText = before.slice(start, offset); item.detail = plan.label || t`PDF 对照替换`;
           items.push(item);
         }
         return items;
@@ -197,12 +198,12 @@ if (typeof module === 'object' && module.exports) {
           return vscode.commands.executeCommand('editor.action.showHover', { focus: message.focus ? 'autoFocusImmediately' : 'noAutoFocus' });
         }
         if (message.type === 'reviewPreview') {
-          if (message.before !== document.getText()) throw new Error('原文已变化，请重新预览。');
+          if (message.before !== document.getText()) throw new Error(t`原文已变化，请重新预览。`);
           await preview(message.before, message.after);
         } else {
-          if (message.source !== document.getText()) throw new Error('原文已变化，无法应用旧修改。');
+          if (message.source !== document.getText()) throw new Error(t`原文已变化，无法应用旧修改。`);
           if (message.type === 'reviewApply') await edit(document, message.edits);
-          else if (!await document.save()) throw new Error('保存失败，修改仍未保存。');
+          else if (!await document.save()) throw new Error(t`保存失败，修改仍未保存。`);
         }
         await source.reply(message, { result: true });
       })().catch(error => {
@@ -381,11 +382,11 @@ if (typeof module === 'object' && module.exports) {
   panel.className = 'replacement-review compact'; panel.hidden = true;
   panel.dataset.side = 'pdf';
   panel.tabIndex = -1;
-  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', '审阅与批量替换');
-  panel.innerHTML = `<div class="review-heading"><strong data-title></strong><span data-position></span><button type="button" data-preview-diff>打开差异预览</button><button type="button" data-switch hidden>查看HTML</button><button type="button" data-close aria-label="关闭审阅">×</button></div>
+  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', t`审阅与批量替换`);
+  panel.innerHTML = `<div class="review-heading"><strong data-title></strong><span data-position></span><button type="button" data-preview-diff>${t`打开差异预览`}</button><button type="button" data-switch hidden>${t`查看HTML`}</button><button type="button" data-close aria-label="${t`关闭审阅`}">×</button></div>
     <p data-status role="status"></p><div data-comparison></div>
-    <div class="review-controls"><button type="button" data-prev aria-label="上一条" title="上一条">↑</button><button type="button" data-next aria-label="下一条" title="下一条">↓</button><button type="button" data-save>替换&amp;保存</button></div>
-    <div hidden><button type="button" data-all>应用全部候选</button></div>`;
+    <div class="review-controls"><button type="button" data-prev aria-label="${t`上一条`}" title="${t`上一条`}">↑</button><button type="button" data-next aria-label="${t`下一条`}" title="${t`下一条`}">↓</button><button type="button" data-save>${t`替换&amp;保存`}</button></div>
+    <div hidden><button type="button" data-all>${t`应用全部候选`}</button></div>`;
   document.body.append(panel);
   const fields = Object.create(null);
   const get = name => fields[name] ||= panel.querySelector(`[data-${name}]`);
@@ -408,7 +409,7 @@ if (typeof module === 'object' && module.exports) {
     const items = result.items || result, positions = new Map();
     for (const [index, item] of items.entries()) {
       if (typeof item.id !== 'string' || positions.has(item.id) || !item.options?.length)
-        throw new Error('候选必须有唯一 id 和修改选项');
+        throw new Error(t`候选必须有唯一 id 和修改选项`);
       positions.set(item.id, index);
     }
     return { items, positions, selection: result.selection, partial: !!result.partial };
@@ -427,14 +428,14 @@ if (typeof module === 'object' && module.exports) {
   function updateMenu() {
     if (!menu) return;
     menu.replaceChildren();
-    if (!providers.size) { const hint = document.createElement('span'); hint.textContent = '暂无可用的审阅功能'; menu.append(hint); }
+    if (!providers.size) { const hint = document.createElement('span'); hint.textContent = t`暂无可用的审阅功能`; menu.append(hint); }
     for (const provider of providers.values()) {
       const row = document.createElement('div'); row.className = 'review-feature';
       if (provider.setEnabled) {
         const label = document.createElement('label'), input = document.createElement('input');
         input.type = 'checkbox'; input.checked = provider.isEnabled?.() !== false;
         input.disabled = provider.available?.() === false;
-        input.setAttribute('aria-label', `启用${provider.label}`);
+        input.setAttribute('aria-label', t`启用${provider.label}`);
         input.onchange = () => toggle(provider, input.checked);
         label.append(input);
         if (provider.toggleOnly) label.append(document.createTextNode(provider.label));
@@ -476,7 +477,7 @@ if (typeof module === 'object' && module.exports) {
     saved.resumeOffset = resume;
     saved.stale = true;
     clearTimeout(manualTimer);
-    message('正在自动重新计算差异…'); controls();
+    message(t`正在自动重新计算差异…`); controls();
     manualTimer = setTimeout(() => void refreshAfterEdit(saved), 350);
   }
   function refreshAfterEdit(saved, priority = false) {
@@ -542,7 +543,7 @@ if (typeof module === 'object' && module.exports) {
     get('preview-diff').disabled = !ready;
     get('all').disabled = !canApply;
     get('save').disabled = !window.readerMonaco?.save || !canApply;
-    get('save').textContent = session?.stale ? '更新中....' : '替换&保存';
+    get('save').textContent = session?.stale ? t`更新中....` : t`替换&保存`;
     const { position = 0, items = [], partial } = session || {};
     get('prev').disabled = blocked || position <= 0;
     get('next').disabled = blocked || position >= items.length - 1;
@@ -561,12 +562,12 @@ if (typeof module === 'object' && module.exports) {
     lastRequest = { id, editor: target, focusId };
     panel.hidden = false;
     get('prev').parentElement.hidden = false;
-    get('title').textContent = provider?.label || '审阅';
+    get('title').textContent = provider?.label || t`审阅`;
     get('comparison').replaceChildren();
     controls();
-    if (!provider || !target?.getModel() || provider.available?.(target) === false) { message('编辑器或审阅文档尚未就绪。'); place(); return; }
+    if (!provider || !target?.getModel() || provider.available?.(target) === false) { message(t`编辑器或审阅文档尚未就绪。`); place(); return; }
     bindSuggestions(target);
-    if (provider.isEnabled?.() === false) { message('请先在菜单中启用此功能。'); place(); return; }
+    if (provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
     const request = ++generation, controller = lastRequest.controller = new AbortController();
     const model = target.getModel(), snapshot = target.document.snapshot, { source, version } = snapshot;
     const context = { ...requestData?.snapshot?.context, editor: target, model, source, version,
@@ -584,7 +585,7 @@ if (typeof module === 'object' && module.exports) {
       placement.eventBus?.on('textlayerrendered', queuePlace);
       disposals.push(() => placement.eventBus?.off('textlayerrendered', queuePlace));
     }
-    message('正在计算候选…'); place(target);
+    message(t`正在计算候选…`); place(target);
     try {
       const snapshot = requestData?.snapshot;
       const result = snapshot?.context.model === model && snapshot.context.source === source && snapshot.context.version === version
@@ -641,7 +642,7 @@ if (typeof module === 'object' && module.exports) {
       if (!item.font) text = JSON.stringify(text.trim() ? text : '');
       return `${row.label === 'PDF' ? link('PDF:', request) : row.label + ':'} ${escape(text)}`;
     });
-    if (content.apply) rows.push(link('替换&保存', { ...request, save: true }));
+    if (content.apply) rows.push(link(t`替换&保存`, { ...request, save: true }));
     return { value: rows.join('\n\n'), isTrusted };
   }
   function showHover(provider, context, item, items, source = { start: item.sourceStart, end: item.sourceEnd }, focus = false) {
@@ -728,12 +729,12 @@ if (typeof module === 'object' && module.exports) {
       // A popup refresh must not cancel saving an already applied replacement.
       saved.action = 'save';
       controls();
-      if (editor.getModel() !== model) throw new Error('文件已切换，未保存替换。');
+      if (editor.getModel() !== model) throw new Error(t`文件已切换，未保存替换。`);
       const source = model.getValue();
-      if (await owner.save({ followPdf: false, model }) === false) throw new Error('保存失败，修改仍未保存，请重试。');
+      if (await owner.save({ followPdf: false, model }) === false) throw new Error(t`保存失败，修改仍未保存，请重试。`);
       if (session === saved && model.getValue() === source) {
         if (valid()) render();
-        else message('已保存。差异更新中…');
+        else message(t`已保存。差异更新中…`);
       }
     } catch (error) {
       if (session !== saved) return;
@@ -845,8 +846,8 @@ if (typeof module === 'object' && module.exports) {
     isOpenFor(id, target) { return lastRequest?.id === id && lastRequest.editor === target; },
     invalidate(id, changed = () => true) { if (session?.provider.id === id && changed(session.context)) stale(); },
     register(provider) {
-      if (!provider?.id || (!provider.locator && typeof provider.provide !== 'function' && typeof provider.setEnabled !== 'function')) throw new Error('功能需要 id 和 locator、provide(context) 或 setEnabled(enabled)');
-      if (providers.has(provider.id)) throw new Error(`审阅功能已注册：${provider.id}`);
+      if (!provider?.id || (!provider.locator && typeof provider.provide !== 'function' && typeof provider.setEnabled !== 'function')) throw new Error(t`功能需要 id 和 locator、provide(context) 或 setEnabled(enabled)`);
+      if (providers.has(provider.id)) throw new Error(t`审阅功能已注册：${provider.id}`);
       providers.set(provider.id, provider); updateMenu();
       return () => { if (lastRequest?.id === provider.id) close(); providers.delete(provider.id); updateMenu(); };
     }

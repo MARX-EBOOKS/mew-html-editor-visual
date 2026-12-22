@@ -1,6 +1,7 @@
 // Native VS Code document access for the shared PDF review scripts.
 (() => {
   "use strict";
+  const t = typeof module === "object" && module.exports ? require("./i18n.js") : globalThis.MewTranslate || String.raw;
   // Each document owns its editor model, version snapshot and derived HTML index.
   class DocumentModel {
     constructor({ text = "", model = null } = {}) {
@@ -28,21 +29,21 @@
     }
     validateEdits(edits) {
       const { source, version } = this.snapshot;
-      if (edits.versionId !== undefined && edits.versionId !== version) throw new Error('编辑器内容已变化，无法应用旧修改');
+      if (edits.versionId !== undefined && edits.versionId !== version) throw new Error(t`编辑器内容已变化，无法应用旧修改`);
       const sorted = edits.map(edit => {
         if (!edit.range) return { ...edit };
         const range = this.model?.validateRange(edit.range);
         if (!range || ['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn']
-          .some(key => !Number.isInteger(edit.range[key]) || range[key] !== edit.range[key])) throw new Error('无效的替换范围');
+          .some(key => !Number.isInteger(edit.range[key]) || range[key] !== edit.range[key])) throw new Error(t`无效的替换范围`);
         return { ...edit, start: this.model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn }),
           end: this.model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }), text: edit.text ?? '' };
       }).sort((a, b) => a.start - b.start || a.end - b.end);
       let previous = null;
       for (const edit of sorted) {
         if (!Number.isInteger(edit.start) || !Number.isInteger(edit.end) || edit.start < 0
-          || edit.end < edit.start || edit.end > source.length || typeof edit.text !== 'string') throw new Error('无效的替换范围');
-        if (previous && (edit.start < previous.end || edit.start === previous.start)) throw new Error('替换范围重叠，请逐条处理');
-        if (edit.expected !== undefined && source.slice(edit.start, edit.end) !== edit.expected) throw new Error('原文已变化，无法应用旧修改');
+          || edit.end < edit.start || edit.end > source.length || typeof edit.text !== 'string') throw new Error(t`无效的替换范围`);
+        if (previous && (edit.start < previous.end || edit.start === previous.start)) throw new Error(t`替换范围重叠，请逐条处理`);
+        if (edit.expected !== undefined && source.slice(edit.start, edit.end) !== edit.expected) throw new Error(t`原文已变化，无法应用旧修改`);
         previous = edit;
       }
       return Object.defineProperty(sorted, 'versionId', { value: version });
@@ -50,8 +51,8 @@
     applyEdits(edits, { editor } = {}) {
       if (editor) {
         this.update(this.content);
-        if (!this.model || editor.document !== this) throw new Error('编辑器内容已变化，无法应用旧修改');
-        if (editor.getOption()) throw new Error('当前文件只读');
+        if (!this.model || editor.document !== this) throw new Error(t`编辑器内容已变化，无法应用旧修改`);
+        if (editor.getOption()) throw new Error(t`当前文件只读`);
       }
       edits = this.validateEdits(edits);
       if (!editor) {
@@ -67,7 +68,7 @@
       editor.pushUndoStop?.();
       const result = editor.applyReviewEdits(edits, this.snapshot.source);
       editor.pushUndoStop?.();
-      const check = value => { if (value === false) throw new Error('编辑器未能应用替换'); return value; };
+      const check = value => { if (value === false) throw new Error(t`编辑器未能应用替换`); return value; };
       return result?.then ? result.then(check) : check(result);
     }
     parse(document = globalThis.document) {

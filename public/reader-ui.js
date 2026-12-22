@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const t = globalThis.MewTranslate || String.raw;
   const byId = (id) => document.getElementById(id);
   const element = (tag, className = "", textContent = "", properties = {}) =>
     Object.assign(document.createElement(tag), { className, textContent }, properties);
@@ -28,7 +29,7 @@
   const PDF_SETTINGS_KEY = "readerPdfSettings.v1";
   const PDF_DEFAULTS = { brightness: 100, paper: "#ffffff", ink: "#000000", invert: false, horizontal: false, scale: "page-width" };
   let pdfSettings = { ...PDF_DEFAULTS };
-  const PDF_DIRECT_HTML = `<svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><div class="pdf-tools"><div class="pdf-group"><button id="direction" type="button">左右翻页</button><button id="settings" type="button">显示设置</button></div><div class="pdf-tools-end"><div class="pdf-group pdf-zoom"><button id="zoomOut" type="button" aria-label="缩小 PDF" title="缩小 PDF（Ctrl+−）">−</button><input id="zoomValue" type="text" inputmode="decimal" maxlength="8" value="页宽" aria-label="PDF 缩放比例" title="输入 25%–1000% 并按回车；输入“页宽”恢复适合页宽；PDF 区域支持 Ctrl+滚轮及 Ctrl+＋/−"><button id="zoomIn" type="button" aria-label="放大 PDF" title="放大 PDF（Ctrl+＋）">＋</button></div></div></div><div id="stage" lang="und"><div id="viewer" class="pdfViewer"></div><p id="missing">正在载入 PDF…</p></div><dialog id="settingsDialog"><form method="dialog"><header><strong>扫描件显示设置</strong><button value="close">×</button></header><label>亮度 <output id="brightnessValue"></output><input id="brightness" type="range" min="50" max="160"></label><label>背景色 <input id="paper" type="color"></label><label>文字色 <input id="ink" type="color"></label><label class="toggle"><input id="invert" type="checkbox">反色</label><footer><button id="reset" type="button">恢复默认</button><button value="close">完成</button></footer></form></dialog>`;
+  const PDF_DIRECT_HTML = `<svg aria-hidden="true" width="0" height="0"><filter id="scanColorFilter" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR id="filterR" type="table" tableValues="0 1"/><feFuncG id="filterG" type="table" tableValues="0 1"/><feFuncB id="filterB" type="table" tableValues="0 1"/></feComponentTransfer></filter></svg><div class="pdf-tools"><div class="pdf-group"><button id="direction" type="button">${t`左右翻页`}</button><button id="settings" type="button">${t`显示设置`}</button></div><div class="pdf-tools-end"><div class="pdf-group pdf-zoom"><button id="zoomOut" type="button" aria-label="${t`缩小 PDF`}" title="${t`缩小 PDF（Ctrl+−）`}">−</button><input id="zoomValue" type="text" inputmode="decimal" maxlength="16" value="${t`页宽`}" aria-label="${t`PDF 缩放比例`}" title="${t`输入 25%–1000% 并按回车；输入“页宽”恢复适合页宽；PDF 区域支持 Ctrl+滚轮及 Ctrl+＋/−`}"><button id="zoomIn" type="button" aria-label="${t`放大 PDF`}" title="${t`放大 PDF（Ctrl+＋）`}">＋</button></div></div></div><div id="stage" lang="und"><div id="viewer" class="pdfViewer"></div><p id="missing">${t`正在载入 PDF…`}</p></div><dialog id="settingsDialog"><form method="dialog"><header><strong>${t`扫描件显示设置`}</strong><button value="close">×</button></header><label>${t`亮度`} <output id="brightnessValue"></output><input id="brightness" type="range" min="50" max="160"></label><label>${t`背景色`} <input id="paper" type="color"></label><label>${t`文字色`} <input id="ink" type="color"></label><label class="toggle"><input id="invert" type="checkbox">${t`反色`}</label><footer><button id="reset" type="button">${t`恢复默认`}</button><button value="close">${t`完成`}</button></footer></form></dialog>`;
 
   function emit(name, ...args) {
     return listeners[name]?.(...args);
@@ -123,7 +124,7 @@
   });
   document.addEventListener("fullscreenchange", () => {
     const fullscreen = Boolean(document.fullscreenElement);
-    byId("full").textContent = fullscreen ? "退出全屏" : "全屏";
+    byId("full").textContent = fullscreen ? t`退出全屏` : t`全屏`;
     byId("full").setAttribute("aria-pressed", String(fullscreen));
     requestAnimationFrame(() => pdfViewer?.update());
   });
@@ -135,9 +136,9 @@
 
   function bindContextMenu(editor) {
     const actions = [
-      ["toc", "显示／隐藏阅读目录", () => setToc(!root.classList.contains("toc-open"))],
-      ["fullscreen", "进入／退出阅读全屏", () => byId("full").click()],
-      ["direction", "切换 PDF 横向／纵向翻页", () => {
+      ["toc", t`显示／隐藏阅读目录`, () => setToc(!root.classList.contains("toc-open"))],
+      ["fullscreen", t`进入／退出阅读全屏`, () => byId("full").click()],
+      ["direction", t`切换 PDF 横向／纵向翻页`, () => {
         if (pdfReady) changePdfSettings({ horizontal: !pdfSettings.horizontal });
       }]
     ].map(([id, label, run], index) => editor.addAction({
@@ -154,7 +155,7 @@
     body.classList.toggle("dark", dark);
     localStorage.setItem("readerDark", dark ? "1" : "0");
     const button = byId("darkBtn");
-    if (button) button.textContent = dark ? "浅色" : "深色";
+    if (button) button.textContent = dark ? t`浅色` : t`深色`;
     emit("theme", dark);
     applyVisualTheme();
   }
@@ -183,9 +184,9 @@
     byId("sourcePane").hidden = !sourceMode;
     visualFrame.hidden = sourceMode;
     const modeButton = byId("modeBtn");
-    modeButton.textContent = sourceMode ? "可视化" : "源代码";
+    modeButton.textContent = sourceMode ? t`可视化` : t`源代码`;
     modeButton.setAttribute("aria-pressed", String(sourceMode));
-    modeButton.title = sourceMode ? "切换到可视化编辑" : "切换到源代码编辑";
+    modeButton.title = sourceMode ? t`切换到可视化编辑` : t`切换到源代码编辑`;
     window.dispatchEvent(new Event("reader-mode-change"));
   }
 
@@ -193,17 +194,17 @@
     const readerOnly = mode === "reader";
     body.classList.toggle("reader-only", readerOnly);
     document.querySelector(readerOnly ? ".scan-pane" : ".text-pane").append(document.querySelector(".statusbar"));
-    document.title = readerOnly ? "MEW 对照阅读器" : "MEW 对照阅读编辑器";
+    document.title = readerOnly ? t`MEW 对照阅读器` : t`MEW 对照阅读编辑器`;
     document.querySelector(".brand-name").textContent = document.title;
     document.querySelector(".action-group-edit").hidden = readerOnly;
     byId("modeBtn").hidden = readerOnly;
     byId("combinedViewBtn").hidden = !readerOnly;
     const splitButton = byId("splitViewBtn");
     splitButton.disabled = !editorAvailable;
-    splitButton.textContent = readerOnly ? "打开编辑器" : "双窗口";
+    splitButton.textContent = readerOnly ? t`打开编辑器` : t`双窗口`;
     splitButton.title = editorAvailable
-      ? (readerOnly ? "打开或重新聚焦联控编辑器窗口" : "用独立窗口打开编辑器，并把本窗口切换为纯阅读器")
-      : "当前阅读器配置没有可用的本地编辑目录";
+      ? (readerOnly ? t`打开或重新聚焦联控编辑器窗口` : t`用独立窗口打开编辑器，并把本窗口切换为纯阅读器`)
+      : t`当前阅读器配置没有可用的本地编辑目录`;
     splitter.hidden = readerOnly;
     window.dispatchEvent(new Event("reader-toolbar-layout"));
     requestAnimationFrame(() => {
@@ -215,12 +216,12 @@
   const { notify, setPosition } = footer;
 
   const pageButtons = [
-    ["prevBtn", "hasPrevious", "Alt+←", " & 保存"], ["nextPageBtn", "hasNext", "Alt+→", " & 保存"],
+    ["prevBtn", "hasPrevious", "Alt+←", t` & 保存`], ["nextPageBtn", "hasNext", "Alt+→", t` & 保存`],
     ["tagPrevBtn", "hasPrevious", "Prev", " · Auto Save"], ["tagNextPageBtn", "hasNext", "Next", " · Auto Save"]
   ];
   function setDirty(dirty) {
     byId("saveBtn").classList.toggle("dirty", dirty);
-    byId("saveBtn").textContent = dirty ? "保存*" : "保存";
+    byId("saveBtn").textContent = dirty ? t`保存*` : t`保存`;
     for (const [id, , title, suffix] of pageButtons) {
       if (byId(id)) byId(id).title = title + (dirty ? suffix : "");
     }
@@ -245,7 +246,7 @@
 
   function drawToc() {
     const items = pdfToc.length ? pdfToc : configuredToc.items;
-    byId("tocTitle").textContent = `${configuredToc.title}目录`;
+    byId("tocTitle").textContent = t`${configuredToc.title}目录`;
     byId("tocList").replaceChildren(...items.map((item, index) => {
       const li = element("li");
       li.style.setProperty("--level", item.level);
@@ -319,11 +320,11 @@
       if (byId(id)) byId(id).disabled = !view[enabled];
     }
     const panel = document.querySelector('.float-panel[data-panel="tagBar"]');
-    const pageTitle = view.page ? `编辑按钮 · 第 ${view.page} 页 / ${view.pageTotal}` : "编辑按钮";
+    const pageTitle = view.page ? t`编辑按钮 · 第 ${view.page} 页 / ${view.pageTotal}` : t`编辑按钮`;
     const panelTitle = panel?.querySelector(".fp-title");
     const panelHeader = panel?.querySelector(".fp-header");
     if (panelTitle) panelTitle.textContent = pageTitle;
-    if (panelHeader) panelHeader.title = `${pageTitle}：按住标题栏拖动可自由浮动，拖到窗口上/下边缘可停靠，双击恢复默认`;
+    if (panelHeader) panelHeader.title = t`${pageTitle}：按住标题栏拖动可自由浮动，拖到窗口上/下边缘可停靠，双击恢复默认`;
     byId("saveBtn").disabled = !view.editable;
     updatePdfTocNavigation();
     document.querySelectorAll("#tocList a[data-page]").forEach((link) =>
@@ -393,7 +394,7 @@
     stage.style.setProperty("--scan-filter", filter.join(" ") || "none");
     frameId("brightness").value = pdfSettings.brightness; frameId("brightnessValue").value = `${pdfSettings.brightness}%`;
     frameId("paper").value = pdfSettings.paper; frameId("ink").value = pdfSettings.ink; frameId("invert").checked = pdfSettings.invert;
-    const direction = frameId("direction"); direction.setAttribute("aria-pressed", String(pdfSettings.horizontal)); direction.textContent = pdfSettings.horizontal ? "上下翻页" : "左右翻页";
+    const direction = frameId("direction"); direction.setAttribute("aria-pressed", String(pdfSettings.horizontal)); direction.textContent = pdfSettings.horizontal ? t`上下翻页` : t`左右翻页`;
     if (pdfViewer && scrollMode) pdfViewer.scrollMode = pdfSettings.horizontal ? scrollMode.HORIZONTAL : scrollMode.VERTICAL;
   }
   function savePdfSettings() {
@@ -405,14 +406,14 @@
   function showPdfScaleValue() {
     const input = frameId("zoomValue");
     if (!input) return;
-    input.value = pdfViewer?.currentScale ? `${Math.round(pdfViewer.currentScale * 100)}%` : "页宽";
+    input.value = pdfViewer?.currentScale ? `${Math.round(pdfViewer.currentScale * 100)}%` : t`页宽`;
   }
   function scalePercent(input, min, max, restore, label = "") {
     const match = input.value.trim().match(/^(\d+(?:\.\d+)?)\s*%?$/);
     const percent = match ? Number(match[1]) : NaN;
     if (Number.isFinite(percent) && percent >= min && percent <= max) return percent / 100;
     restore();
-    notify(`${label}缩放比例请输入 ${min}%–${max}%`, true);
+    notify(t`${label}缩放比例请输入 ${min}%–${max}%`, true);
   }
 
   function bindScaleInput(input, commit, restore) {
@@ -427,7 +428,7 @@
     const input = frameId("zoomValue");
     if (!input || !pdfViewer) return showPdfScaleValue();
     const value = input.value.trim().toLowerCase();
-    if (["页宽", "适合页宽", "page-width", "auto"].includes(value)) {
+    if (["页宽", "适合页宽", t`页宽`.toLowerCase(), t`适合页宽`.toLowerCase(), "page-width", "auto"].includes(value)) {
       pdfViewer.currentScaleValue = "page-width";
       return;
     }
@@ -514,7 +515,7 @@
 
   async function originalPdfPageImage(pageNumber) {
     const page = await pdfViewer?.pdfDocument?.getPage(pageNumber);
-    if (!page) throw new Error("PDF 页面尚未载入");
+    if (!page) throw new Error(t`PDF 页面尚未载入`);
     const operators = await page.getOperatorList();
     const { OPS } = globalThis.pdfjsLib;
     const candidates = [];
@@ -528,7 +529,7 @@
       if (!image?.width || !image?.height || (!image.bitmap && !image.data)) continue;
       candidates.push(image);
     }
-    if (!candidates.length) throw new Error("当前 PDF 页没有可复制的扫描底图");
+    if (!candidates.length) throw new Error(t`当前 PDF 页没有可复制的扫描底图`);
     return candidates.reduce((largest, image) => image.width * image.height > largest.width * largest.height ? image : largest);
   }
 
@@ -556,11 +557,11 @@
           const dest = (y * image.width + x) * 4;
           target[dest] = target[dest + 1] = target[dest + 2] = value; target[dest + 3] = 255;
         }
-      } else throw new Error("当前扫描底图的像素格式不受支持");
+      } else throw new Error(t`当前扫描底图的像素格式不受支持`);
       context.putImageData(pixels, 0, 0);
     }
     return new Promise((resolve, reject) => canvas.toBlob(
-      blob => blob ? resolve({ blob, width: image.width, height: image.height }) : reject(new Error("扫描底图 PNG 编码失败")),
+      blob => blob ? resolve({ blob, width: image.width, height: image.height }) : reject(new Error(t`扫描底图 PNG 编码失败`)),
       "image/png"
     ));
   }
@@ -570,7 +571,7 @@
     pdfContextPageNumber = null;
     if (!pageNumber) return;
     if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-      notify("当前浏览器不支持把 PDF 原底图写入剪贴板", true);
+      notify(t`当前浏览器不支持把 PDF 原底图写入剪贴板`, true);
       return;
     }
     event.preventDefault();
@@ -578,9 +579,9 @@
     navigator.clipboard.write([new ClipboardItem({ "image/png": result.then(value => value.blob) })])
       .then(async () => {
         const { width, height } = await result;
-        notify(`已复制 PDF 原底图（${width} × ${height}）`);
+        notify(t`已复制 PDF 原底图（${width} × ${height}）`);
       })
-      .catch(error => notify(`复制 PDF 原底图失败：${error.message}`, true));
+      .catch(error => notify(t`复制 PDF 原底图失败：${error.message}`, true));
   }
 
   async function ensurePdfRuntime() {
@@ -647,11 +648,11 @@
     clearTimeout(pdfPageTimer); pdfPageTimer = null;
     clearTimeout(pdfCacheTimer); pdfCacheTimer = null;
     pdfToc = []; drawToc();
-    pdfUrl = url; setPdfStatus(url ? "正在载入 PDF…" : "此卷未配置 PDF");
+    pdfUrl = url; setPdfStatus(url ? t`正在载入 PDF…` : t`此卷未配置 PDF`);
     pdfViewer.setDocument(null); pdfLinkService.setDocument(null); pdfPageLabels = null;
     const oldTask = pdfLoadingTask; pdfLoadingTask = null;
     // Each document owns its worker; teardown must not block the next volume.
-    void oldTask?.destroy().catch(error => console.warn("PDF 清理失败：", error));
+    void oldTask?.destroy().catch(error => console.warn(t`PDF 清理失败：`, error));
     if (!url || revision !== pdfRevision) return;
     try {
       // Range loading keeps large scans off the network/worker until needed.
@@ -669,7 +670,7 @@
       void loadPdfToc(document, revision);
     } catch (error) {
       if (revision !== pdfRevision) return;
-      pdfLoadingTask = null; setPdfStatus(`PDF 载入失败：${error.message}`); notify(`PDF 载入失败：${error.message}`, true);
+      pdfLoadingTask = null; setPdfStatus(t`PDF 载入失败：${error.message}`); notify(t`PDF 载入失败：${error.message}`, true);
     }
   }
   function initPdfFrame() {
@@ -761,7 +762,7 @@
   const splitter = document.createElement("div");
   splitter.className = "pane-splitter";
   splitter.setAttribute("role", "separator");
-  splitter.setAttribute("aria-label", "调整正文与扫描原图宽度");
+  splitter.setAttribute("aria-label", t`调整正文与扫描原图宽度`);
   splitter.setAttribute("aria-orientation", "vertical");
   splitter.setAttribute("aria-valuemin", "25");
   splitter.setAttribute("aria-valuemax", "75");

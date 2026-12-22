@@ -1,4 +1,5 @@
 import { diffIndex, fontKeys, textDiff, localTextDiff, extendPageRange, changedRange, normalized, lowerBound, significantText, findMatches, mapDiffRange, forwardRangeKeys, reverseRangeKeys } from './pdf-selection-diff.js';
+const t = globalThis.MewTranslate || String.raw;
 const covers = (range, start, end, [begin, stop] = forwardRangeKeys) => range[begin] <= start && range[stop] >= end;
 const overlaps = (range, start, end, [begin, stop] = forwardRangeKeys) => range[begin] < end && range[stop] > start;
 
@@ -167,7 +168,7 @@ class PdfConnections {
   }
   textEdits(start, end, replacement) {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start
-      || end > this.raw.length || typeof replacement !== 'string') throw new Error('无效的可见文字替换范围');
+      || end > this.raw.length || typeof replacement !== 'string') throw new Error(t`无效的可见文字替换范围`);
     return this.sourceSegments(start, end, !this.raw.slice(start, end).trim() && !replacement.trim())
       .map((segment, i) => ({ ...segment,
         text: i ? '' : replacement.replace(/[&<>]/g, char => char === '&' ? '&amp;' : char === '<' ? '&lt;' : '&gt;'),

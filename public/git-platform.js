@@ -1,4 +1,5 @@
 (() => {
+  const t = globalThis.MewTranslate || String.raw;
   if (new URLSearchParams(location.search).get("git") !== "1") return;
 
   const DEFAULT_CSS = `body { background: #fff; color: #1d2430; font-family: "Times New Roman", serif; line-height: 1.5; }\na { color: #1167b1; }\n`;
@@ -191,7 +192,7 @@
       const current = await readAtVersion(remotePath(draft.path));
       if (current.version !== draft.baseVersion) conflicts.push(draft.path);
     }
-    if (conflicts.length) throw new Error(`目标分支中的文件已经变化，请重新打开后再提交：${conflicts.join(", ")}`);
+    if (conflicts.length) throw new Error(t`目标分支中的文件已经变化，请重新打开后再提交：${conflicts.join(", ")}`);
   }
   async function submitGithub(drafts, title, body) {
     const refPath = config.branch.split("/").map(encodeURIComponent).join("/");
@@ -243,7 +244,7 @@
       }
     }
     if (!fork && await optionalRequest(candidatePath)) {
-      throw new Error(`你的 ${user.login}/${target.name} 已存在且不是该仓库的 fork，请重命名该仓库后重试。`);
+      throw new Error(t`你的 ${user.login}/${target.name} 已存在且不是该仓库的 fork，请重命名该仓库后重试。`);
     }
     if (!fork) fork = (await request(`${githubRepo}/forks`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ default_branch_only: false })
@@ -257,7 +258,7 @@
       }
       await wait(2000);
     }
-    throw new Error("GitHub fork 尚未准备完成，请稍后再次提交。");
+    throw new Error(t`GitHub fork 尚未准备完成，请稍后再次提交。`);
   }
   async function submitGitlab(drafts, title, body) {
     const branch = branchName();
@@ -292,28 +293,28 @@
     const sourceProject = `/projects/${encodeURIComponent(fork.id)}`;
     for (let attempt = 0; attempt < 90; attempt += 1) {
       const ready = await optionalRequest(sourceProject);
-      if (ready?.import_status === "failed") throw new Error(ready.import_error || "GitLab fork 导入失败");
+      if (ready?.import_status === "failed") throw new Error(ready.import_error || t`GitLab fork 导入失败`);
       if (ready && ["finished", "none"].includes(ready.import_status)) return ready;
       await wait(2000);
     }
-    throw new Error("GitLab fork 尚未准备完成，请稍后再次提交。");
+    throw new Error(t`GitLab fork 尚未准备完成，请稍后再次提交。`);
   }
   async function submitChanges() {
     const drafts = await allDrafts();
-    if (!drafts.length) return alert("没有已暂存的修改。先编辑文件并点击 Save。");
-    if (!token) throw new Error("缺少访问令牌，请返回连接页面重新填写。");
-    const title = prompt("PR/MR 标题", `Edit ${drafts.length} file${drafts.length === 1 ? "" : "s"} with MEW editor`);
+    if (!drafts.length) return alert(t`没有已暂存的修改。先编辑文件并点击 Save。`);
+    if (!token) throw new Error(t`缺少访问令牌，请返回连接页面重新填写。`);
+    const title = prompt(t`PR/MR 标题`, `Edit ${drafts.length} file${drafts.length === 1 ? "" : "s"} with MEW editor`);
     if (!title) return;
-    const body = prompt("PR/MR 说明（可留空）", "Changes prepared in the MEW Git editor.") ?? "";
+    const body = prompt(t`PR/MR 说明（可留空）`, "Changes prepared in the MEW Git editor.") ?? "";
     const button = document.getElementById("submitChangeBtn");
     button.disabled = true;
-    button.textContent = "正在提交…";
+    button.textContent = t`正在提交…`;
     try {
       const url = config.provider === "github" ? await submitGithub(drafts, title, body) : await submitGitlab(drafts, title, body);
       await clearDrafts();
       await updateSubmitButton();
       window.open(url, "_blank", "noopener");
-      alert(`已创建 ${config.provider === "github" ? "PR" : "MR"}：\n${url}`);
+      alert(t`已创建 ${config.provider === "github" ? "PR" : "MR"}：\n${url}`);
     } finally {
       button.disabled = false;
       await updateSubmitButton();
@@ -397,7 +398,7 @@
   async function updateSubmitButton() {
     stagedCount = (await allDrafts()).length;
     const button = document.getElementById("submitChangeBtn");
-    if (button) button.textContent = `提交 ${config.provider === "github" ? "PR" : "MR"}${stagedCount ? ` (${stagedCount})` : ""}`;
+    if (button) button.textContent = t`提交 ${config.provider === "github" ? "PR" : "MR"}${stagedCount ? ` (${stagedCount})` : ""}`;
   }
 
   window.MEWBackend = { api, rawUrl, openRaw, connectEvents, submitChanges, config, updateSubmitButton };

@@ -284,7 +284,7 @@ def reply(status, value, content_type='application/json; charset=utf-8'):
     return Response(value, status_code=status, media_type=content_type, headers={'cache-control': 'no-store'})
 
 
-def create_app(library, legacy=False):
+def create_app(library, legacy=False, lang=None):
     settings_lock = threading.Lock()
     public = HERE / ('public_legacy' if legacy else 'public')
     monaco = HERE / 'monaco' if (HERE / 'monaco/min/vs/loader.js').exists() else HERE / 'node_modules/monaco-editor'
@@ -474,6 +474,9 @@ def create_app(library, legacy=False):
             return reply(403, 'Forbidden', 'text/plain')
         if not file.is_file():
             return reply(404, 'Not found', 'text/plain')
+        if lang and file == public / 'i18n.js':
+            prefix = f'document.currentScript.dataset.language = {json.dumps(lang)};\n'
+            return reply(200, prefix + file.read_text(encoding='utf-8'), MIME['.js'])
         return file_response(file, fallback='text/plain; charset=utf-8' if root == public else 'application/octet-stream')
 
     @app.api_route('/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'])
@@ -497,6 +500,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-c', '--config', type=Path)
     parser.add_argument('-p', '--port', type=int, default=int(os.environ.get('PORT', 49100)))
+    parser.add_argument('--lang', default=os.environ.get('MEW_LANG'))
     parser.add_argument('--legacy', action='store_true')
     args = parser.parse_args()
     config = find_default_config(args.config)
@@ -510,7 +514,7 @@ def main():
         release_config = claim_config(library.config_file, args.port)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
-    server = uvicorn.Server(uvicorn.Config(create_app(library, args.legacy), host='0.0.0.0', port=args.port))
+    server = uvicorn.Server(uvicorn.Config(create_app(library, args.legacy, args.lang), host='0.0.0.0', port=args.port))
     handle_exit = server.handle_exit
     # Ctrl+C must not wait for open SSE connections or background work.
     def exit_server(sig, frame):

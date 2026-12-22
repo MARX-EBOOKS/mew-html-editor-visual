@@ -1,0 +1,16 @@
+{
+  "mewReader.openFloatingBar": "MEW Reader: Open Tag Bar in New Window",
+  "mewReader.toggle.pdf-selection-sync": "MEW Reader: Toggle PDF and Source Selection Sync",
+  "mewReader.toggle.pdf-ocr": "MEW Reader: Toggle PDF Text Review",
+  "mewReader.toggle.pdf-font": "MEW Reader: Toggle PDF Italic Review",
+  "mewReader.toggle.pdf-bold": "MEW Reader: Toggle PDF Bold Review",
+  "mewReader.toggle.pdf-selection": "MEW Reader: Toggle PDF Diff Highlighting",
+  "mewReader.toggle.source-diff": "MEW Reader: Toggle Source Diff Highlighting",
+  "configFile": "Path to the JSON configuration, relative to the workspace folder or absolute. Leave blank to search for .mew-reader.json or mew-reader.json from the HTML directory upwards.",
+  "autoOpenPdf": "Automatically open the synchronized PDF when opening a configured HTML file.",
+  "pdfOpenLocation": "Initial PDF tab location. Moving the tab later preserves synchronization and its new position.",
+  "location.beside": "Open to the right of the HTML editor",
+  "location.active": "Open in the current editor group",
+  "location.newWindow": "Move the editor to a new window after opening",
+  "diffSettings": "Diff settings"
+}

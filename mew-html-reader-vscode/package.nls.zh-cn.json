@@ -1,0 +1,16 @@
+{
+  "mewReader.openFloatingBar": "MEW Reader: 在新窗口打开标签插入栏",
+  "mewReader.toggle.pdf-selection-sync": "MEW Reader: 切换PDF 与源码选区联动",
+  "mewReader.toggle.pdf-ocr": "MEW Reader: 切换PDF 文字差异审阅",
+  "mewReader.toggle.pdf-font": "MEW Reader: 切换PDF 斜体差异审阅",
+  "mewReader.toggle.pdf-bold": "MEW Reader: 切换PDF 粗体差异审阅",
+  "mewReader.toggle.pdf-selection": "MEW Reader: 切换PDF 差异高亮",
+  "mewReader.toggle.source-diff": "MEW Reader: 切换源码差异高亮",
+  "configFile": "JSON 配置路径；相对路径以工作区文件夹为基准。留空时从当前 HTML 目录向上查找 .mew-reader.json 或 mew-reader.json。",
+  "autoOpenPdf": "打开配置内 HTML 时自动创建同步 PDF 标签页。",
+  "pdfOpenLocation": "首次创建 PDF 标签页的位置。创建后手动移动页签也不会中断同步或把它移回。",
+  "location.beside": "在当前 HTML 的右侧编辑器组打开",
+  "location.active": "在当前编辑器组打开",
+  "location.newWindow": "创建后调用 VS Code 的“将编辑器移到新窗口”命令",
+  "diffSettings": "差异设置"
+}

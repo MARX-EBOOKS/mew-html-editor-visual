@@ -141,6 +141,7 @@
 // Shared review popup, session, navigation and saving. Providers own content and actions.
 (() => {
   'use strict';
+  const t = globalThis.MewTranslate || String.raw;
   const providers = new Map();
   const previewKey = 'mew-review-preview';
   const editorSuggestions = new Map();
@@ -151,11 +152,11 @@
   const revisionMarks = window.ReviewHighlights.create({ document });
   const menu = document.getElementById('replacementFeatures');
   const panel = element('section', { className: 'replacement-review', hidden: true, tabIndex: -1 });
-  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', '审阅与批量替换');
-  panel.innerHTML = `<div class="review-heading"><strong data-title></strong><span data-position></span><button type="button" data-switch hidden></button><button type="button" data-close aria-label="关闭审阅">×</button></div>
+  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', t`审阅与批量替换`);
+  panel.innerHTML = `<div class="review-heading"><strong data-title></strong><span data-position></span><button type="button" data-switch hidden></button><button type="button" data-close aria-label="${t`关闭审阅`}">×</button></div>
     <p data-status role="status"></p><div data-comparison></div><div data-options class="review-options"></div>
-    <div class="review-controls"><button type="button" data-prev aria-label="上一条" title="上一条">↑</button><button type="button" data-next aria-label="下一条" title="下一条">↓</button><button type="button" data-apply aria-pressed="false" title="开启或关闭修改预览，不更改正文">预览</button><button type="button" data-advance>应用并下一条</button><button type="button" data-save>替换&amp;保存</button></div>
-    <details data-expanded><summary>差异预览与批量操作</summary><div class="review-controls"><label><input type="checkbox" data-file>整个文件 diff</label><button type="button" data-all>应用全部候选的所选方案</button></div><div data-preview data-review-preview></div></details>`;
+    <div class="review-controls"><button type="button" data-prev aria-label="${t`上一条`}" title="${t`上一条`}">↑</button><button type="button" data-next aria-label="${t`下一条`}" title="${t`下一条`}">↓</button><button type="button" data-apply aria-pressed="false" title="${t`开启或关闭修改预览，不更改正文`}">${t`预览`}</button><button type="button" data-advance>${t`应用并下一条`}</button><button type="button" data-save>${t`替换&amp;保存`}</button></div>
+    <details data-expanded><summary>${t`差异预览与批量操作`}</summary><div class="review-controls"><label><input type="checkbox" data-file>${t`整个文件 diff`}</label><button type="button" data-all>${t`应用全部候选的所选方案`}</button></div><div data-preview data-review-preview></div></details>`;
   document.body.append(panel);
   const fields = Object.create(null);
   const get = name => fields[name] ||= panel.querySelector(`[data-${name}]`);
@@ -218,7 +219,7 @@
     controller._actionWidgetService = {
       get isVisible() { return widgets.isVisible; }, hide: widgets.hide.bind(widgets),
       show: (id, supportsPreview, items, delegate, ...args) => {
-        if (items.some(item => item.item?.action.reviewPreview)) items = [{ kind: 'header', label: '替换与预览' },
+        if (items.some(item => item.item?.action.reviewPreview)) items = [{ kind: 'header', label: t`替换与预览` },
           ...items.filter(item => item.kind !== 'header' || item.group?.kind?.value !== '')];
         widgets.show(id, supportsPreview, items, { ...delegate, onHover(action, token) {
           if (action.action.reviewPreview) { hovering = true; action.action.reviewPreview(); }
@@ -240,7 +241,7 @@
     listeners.push({ dispose: () => { controller.applyCodeAction = applyCodeAction; controller._actionWidgetService = widgets; } });
     const codeActions = { provideCodeActions: (model, range) => ({
       actions: plans(model, range).map(value => ({
-        title: value.title || value.edits.map(edit => edit.text || '删除此处文字').join('、'), kind: 'replace',
+        title: value.title || value.edits.map(edit => edit.text || t`删除此处文字`).join('、'), kind: 'replace',
         reviewPreview() {
           if (editor.getModel() === model && model.getVersionId() === this.edit.edits[0].versionId
             && !editor.getOption(api.editor.EditorOption.readOnly)) paintRevision(editor, model, [this], value.edits);
@@ -266,7 +267,7 @@
             + text.slice(edit.end - start), source.slice(start, end));
           if (replacementRange.startLineNumber !== replacementRange.endLineNumber || /[\r\n]/.test(text)) return [];
           return [{
-          label: { label: text || '删除此处文字', description: '对照替换' },
+          label: { label: text || t`删除此处文字`, description: t`对照替换` },
           kind: api.languages.CompletionItemKind.Text,
           detail: value.label,
           documentation: value.edits.map(edit => `${JSON.stringify(source.slice(edit.start, edit.end))} → ${JSON.stringify(edit.text)}`).join('\n'),
@@ -324,10 +325,10 @@
   function validateCandidates(result, previous) {
     const choices = new Map(), items = result.items || result;
     for (const item of items) {
-      if (typeof item.id !== 'string' || choices.has(item.id) || !item.options?.length) throw new Error('候选必须有唯一 id 和修改选项');
+      if (typeof item.id !== 'string' || choices.has(item.id) || !item.options?.length) throw new Error(t`候选必须有唯一 id 和修改选项`);
       choices.set(item.id, result.choices?.get(item.id) || previous?.get(item.id) || item.options[0].id);
       const ids = item.options.map(value => value.id);
-      if (ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) throw new Error('修改选项必须有唯一 id');
+      if (ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) throw new Error(t`修改选项必须有唯一 id`);
     }
     return { items, choices, selection: result.selection };
   }
@@ -343,20 +344,20 @@
       state.actions.forEach(action => action.dispose());
       state.actions = toggles.map((provider, index) => editor.addAction({
         id: `replacement-review.toggle.${provider.id}`,
-        label: `${provider.isEnabled?.() !== false ? '关闭' : '启用'}${provider.label}`,
+        label: provider.isEnabled?.() !== false ? t`关闭${provider.label}` : t`启用${provider.label}`,
         contextMenuGroupId: 'replacement-review.settings', contextMenuOrder: index + 1,
         run: () => toggle(provider, provider.isEnabled?.() === false)
       }));
     }
     if (!menu) return;
     menu.replaceChildren();
-    if (!providers.size) menu.append(element('span', { textContent: '暂无可用的审阅功能' }));
+    if (!providers.size) menu.append(element('span', { textContent: t`暂无可用的审阅功能` }));
     for (const provider of providers.values()) {
       const row = element('div', { className: 'review-feature' });
       if (provider.setEnabled) {
         const input = element('input', { type: 'checkbox', checked: provider.isEnabled?.() !== false,
           disabled: provider.available?.() === false, onchange: () => toggle(provider, input.checked) });
-        input.setAttribute('aria-label', `启用${provider.label}`);
+        input.setAttribute('aria-label', t`启用${provider.label}`);
         row.append(element('label', {}, input, ...(provider.toggleOnly ? [provider.label] : [])));
       }
       if (!provider.toggleOnly) row.append(element(provider.locator || provider.provide ? 'button' : 'span', {
@@ -425,7 +426,7 @@
         ? change.text.length - change.rangeLength : change.rangeOffset - offset
     ), 0);
     clearTimeout(manualTimer);
-    message('正在自动重新计算差异…'); controls();
+    message(t`正在自动重新计算差异…`); controls();
     if (!composing) manualTimer = setTimeout(() => void refreshAfterEdit(saved), 350);
   }
   function refreshAfterEdit(saved, priority = false, focus = false) {
@@ -484,7 +485,7 @@
     get('apply').disabled = !currentVersion || !item || busy;
     for (const name of ['advance', 'all']) get(name).disabled = !canApply;
     get('save').disabled = !workspace()?.save || !canApply;
-    get('save').textContent = session?.stale ? '更新中....' : '替换&保存';
+    get('save').textContent = session?.stale ? t`更新中....` : t`替换&保存`;
     const blocked = !currentVersion || !!session?.applying;
     const range = current()?.queueRange || [session?.position ?? 0, session?.position ?? 0];
     get('prev').disabled = blocked || (session?.position ?? 0) <= 0;
@@ -503,10 +504,10 @@
     if (provider?.compact) get('expanded').open = false;
     get('prev').parentElement.hidden = false;
     get('advance').hidden = false;
-    get('title').textContent = provider?.label || '审阅'; get('options').replaceChildren(); get('comparison').replaceChildren(); controls();
-    if (!provider || !target?.getModel() || provider.available?.(target) === false) { message('编辑器或审阅文档尚未就绪。'); place(); return; }
+    get('title').textContent = provider?.label || t`审阅`; get('options').replaceChildren(); get('comparison').replaceChildren(); controls();
+    if (!provider || !target?.getModel() || provider.available?.(target) === false) { message(t`编辑器或审阅文档尚未就绪。`); place(); return; }
     bindSuggestions(target);
-    if (provider.isEnabled?.() === false) { message('请先在菜单中启用此功能。'); place(); return; }
+    if (provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
     if (placement?.side !== 'pdf') {
       target.getDomNode()?.ownerDocument.defaultView.readerMonaco?.showSource?.();
       mount(target);
@@ -537,7 +538,7 @@
       placement.eventBus?.on('textlayerrendered', queuePlace);
       disposals.push(() => placement.eventBus?.off('textlayerrendered', queuePlace));
     }
-    message('正在计算候选…'); place(target);
+    message(t`正在计算候选…`); place(target);
     try {
       const snapshot = requestData?.snapshot;
       const result = snapshot?.context.model === model && snapshot.context.source === source && snapshot.context.version === version
@@ -756,7 +757,7 @@
   get('close').onclick = close;
   get('switch').onclick = () => {
     if (!valid()) return;
-    const peer = opposite(session)?.window;
+    const peer = opposite(session)?.host.window;
     if (!peer || peer.closed) return;
     peer.name ||= `mew-review-${crypto.randomUUID()}`;
     window.open('', peer.name)?.focus();
@@ -779,12 +780,12 @@
     try {
       if (!await apply(false)) return;
       // A popup refresh must not cancel saving an already applied replacement.
-      if (!owner.documents && saved.context.editor.getModel() !== model) throw new Error('文件已切换，未保存替换。');
+      if (!owner.documents && saved.context.editor.getModel() !== model) throw new Error(t`文件已切换，未保存替换。`);
       const source = model.getValue();
-      if (await owner.save({ followPdf: false, model: model }) === false) throw new Error('保存失败，修改仍未保存，请重试。');
+      if (await owner.save({ followPdf: false, model: model }) === false) throw new Error(t`保存失败，修改仍未保存，请重试。`);
       if (session === saved && model.getValue() === source) {
         if (valid()) render();
-        else message('已保存。差异更新中…');
+        else message(t`已保存。差异更新中…`);
       }
     }
     catch (error) { if (session === saved) message(error.message); }
@@ -824,6 +825,7 @@
   });
   window.addEventListener('pagehide', () => { close(); view?.dispose(); for (const state of editorSuggestions.values()) state.dispose(); });
   window.ReplacementReview = {
+    window,
     open, openForSelection, showNotice, close, bindSuggestions, refreshMenu: updateMenu,
     mirror(saved, request) {
       if (session?.provider.id === saved.provider.id && session.context.editor === saved.context.editor && session.context.model === saved.context.model) {
@@ -838,8 +840,8 @@
     isOpenFor(id, target) { return !panel.hidden && (session?.provider.id === id && session.context.editor === target || lastRequest?.id === id && lastRequest.editor === target); },
     invalidate(id, changed = () => true) { if (session?.provider.id === id && changed(session.context)) stale(); },
     register(provider) {
-      if (!provider?.id || (!provider.locator && typeof provider.provide !== 'function' && typeof provider.setEnabled !== 'function')) throw new Error('功能需要 id 和 locator、provide(context) 或 setEnabled(enabled)');
-      if (providers.has(provider.id)) throw new Error(`审阅功能已注册：${provider.id}`);
+      if (!provider?.id || (!provider.locator && typeof provider.provide !== 'function' && typeof provider.setEnabled !== 'function')) throw new Error(t`功能需要 id 和 locator、provide(context) 或 setEnabled(enabled)`);
+      if (providers.has(provider.id)) throw new Error(t`审阅功能已注册：${provider.id}`);
       providers.set(provider.id, provider); updateMenu();
       return () => { if (session?.provider === provider || lastRequest?.id === provider.id) close(); providers.delete(provider.id); updateMenu(); };
     }

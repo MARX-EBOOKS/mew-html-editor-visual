@@ -1,3 +1,4 @@
+const t = globalThis.MewTranslate || String.raw;
 import { openPdfSource, requestPdfData } from "./pdf-source.mjs";
 import { createPdfWorker } from "./pdf-worker.mjs";
 
@@ -85,7 +86,7 @@ function showPending() {
 // Keep the control in PDF.js scale units: 1 is 100%. PDF.js applies its own
 // PDF-point-to-CSS-pixel conversion internally; that conversion is not zoom.
 function scalePercent(scale) { return Math.round(scale * 100); }
-function showScale() { zoom.value = viewer?.currentScale ? `${scalePercent(viewer.currentScale)}%` : "页宽"; }
+function showScale() { zoom.value = viewer?.currentScale ? `${scalePercent(viewer.currentScale)}%` : t`页宽`; }
 function showPage(number = viewer?.currentPageNumber || 1) {
   const count = viewer?.pagesCount || 0;
   pageNumber.value = String(labels?.[number - 1] ?? number);
@@ -116,7 +117,7 @@ function applyDisplaySettings() {
 
 function applyDirection() {
   const direction = document.querySelector("#direction");
-  direction.textContent = state.horizontal ? "上下翻页" : "左右翻页";
+  direction.textContent = state.horizontal ? t`上下翻页` : t`左右翻页`;
   direction.setAttribute("aria-pressed", String(state.horizontal));
   if (viewer && scrollMode) viewer.scrollMode = state.horizontal ? scrollMode.HORIZONTAL : scrollMode.VERTICAL;
 }
@@ -152,7 +153,7 @@ async function currentImageBlob(pdf, number) {
     } else if (op === OPS.paintInlineImageXObject) image = args[0];
     if (image && (!largest || image.width * image.height > largest.width * largest.height)) largest = image;
   }
-  if (!largest) throw new Error("本页没有可复制的内嵌图片。");
+  if (!largest) throw new Error(t`本页没有可复制的内嵌图片。`);
   const { width, height, bitmap, data, kind } = largest;
   const canvas = document.createElement("canvas");
   canvas.width = width; canvas.height = height;
@@ -171,11 +172,11 @@ async function currentImageBlob(pdf, number) {
         rgba[p * 4 + 2] = v ?? data[p * 3 + 2];
         rgba[p * 4 + 3] = 255;
       }
-    } else throw new Error("暂不支持此内嵌图片格式。");
+    } else throw new Error(t`暂不支持此内嵌图片格式。`);
     ctx.putImageData(pixels, 0, 0);
   }
   try {
-    return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("图片编码失败。")), "image/png"));
+    return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(t`图片编码失败。`)), "image/png"));
   } finally { canvas.width = canvas.height = 0; }
 }
 
@@ -183,17 +184,17 @@ async function copyCurrentImage() {
   if (!viewer?.pdfDocument) return;
   const button = document.querySelector("#copyImage");
   button.disabled = true;
-  button.textContent = "正在复制…";
+  button.textContent = t`正在复制…`;
   try {
     // Pass the promise during the click so clipboard user activation is retained.
     await navigator.clipboard.write([new ClipboardItem({ "image/png": currentImageBlob(viewer.pdfDocument, viewer.currentPageNumber) })]);
-    button.textContent = "已复制";
+    button.textContent = t`已复制`;
   } catch (error) {
-    button.textContent = "复制失败";
+    button.textContent = t`复制失败`;
     vscode.postMessage({ type: "copyImageError", error: error.message });
   } finally {
     button.disabled = false;
-    setTimeout(() => { button.textContent = "复制本页图片"; }, 2000);
+    setTimeout(() => { button.textContent = t`复制本页图片`; }, 2000);
   }
 }
 
@@ -296,14 +297,14 @@ async function loadPdf(message) {
   initializing = true;
   sourceController?.abort();
   const controller = sourceController = new AbortController();
-  currentUrl = message.url; labels = null; showStatus("正在载入 PDF…"); showPage(1);
+  currentUrl = message.url; labels = null; showStatus(t`正在载入 PDF…`); showPage(1);
   viewer.setDocument(null); linkService.setDocument(null);
   const fail = error => {
     if (revision !== documentRevision || controller.signal.aborted) return;
     controller.abort();
     currentUrl = "";
     initializing = false;
-    showStatus(`PDF 载入失败：${error.message}`);
+    showStatus(t`PDF 载入失败：${error.message}`);
     loadingTask?.destroy().catch(() => {});
   };
   try {
@@ -345,7 +346,7 @@ async function initializeReview() {
   function reviewRequest(type, data = {}) {
     const id = ++reviewRequestId;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { reviewRequests.delete(id); reject(new Error("VS Code 审阅请求超时")); }, 15000);
+      const timer = setTimeout(() => { reviewRequests.delete(id); reject(new Error(t`VS Code 审阅请求超时`)); }, 15000);
       reviewRequests.set(id, { resolve, reject, timer }); send(type, { id, ...data });
     });
   }
@@ -378,7 +379,7 @@ async function initializeReview() {
     savePreference: (key, value) => vscode.postMessage({ type: "reviewPreference", key, value })
   };
   window.addEventListener("pagehide", () => {
-    for (const request of reviewRequests.values()) { clearTimeout(request.timer); request.reject(new Error("阅读器已关闭")); }
+    for (const request of reviewRequests.values()) { clearTimeout(request.timer); request.reject(new Error(t`阅读器已关闭`)); }
     reviewRequests.clear(); editor.dispose();
   }, { once: true });
   await import("./pdfdiff/pdf-review-provider.js");
@@ -408,7 +409,7 @@ async function init() {
   const [runtime, pdfview] = await Promise.all([createPdfWorker(pdfjs, config), import(config.viewer)]);
   const { worker } = runtime;
   config.pdfWorker = runtime.pdfWorker;
-  worker.addEventListener("error", event => showStatus(`PDF Worker 初始化失败：${event.message || "无法启动"}`));
+  worker.addEventListener("error", event => showStatus(t`PDF Worker 初始化失败：${event.message || t`无法启动`}`));
   window.addEventListener("pagehide", () => {
     sourceController?.abort();
     runtime.dispose();
@@ -434,7 +435,7 @@ async function init() {
     queueMicrotask(() => { if (revision === documentRevision) initializing = false; });
   });
   eventBus.on("pagerendered", ({ pageNumber: number, error }) => {
-    if (number === viewer.currentPageNumber) showStatus(error ? `PDF 页面渲染失败：${error.message}` : "");
+    if (number === viewer.currentPageNumber) showStatus(error ? t`PDF 页面渲染失败：${error.message}` : "");
   });
   eventBus.on("pagechanging", ({ pageNumber: number, pageLabel }) => {
     showPage(number);
@@ -458,7 +459,7 @@ async function init() {
     if (event.key === "Enter") {
       const value = zoom.value.trim();
       const percent = Number(value.replace(/%$/, ""));
-      if (/^(页宽|page-width|auto)$/i.test(value)) viewer.currentScaleValue = "page-width";
+      if (/^(页宽|page-width|auto)$/i.test(value) || value.toLowerCase() === t`页宽`.toLowerCase()) viewer.currentScaleValue = "page-width";
       else if (Number.isFinite(percent)) viewer.currentScaleValue = String(Math.max(25, Math.min(1000, percent)) / 100);
       else showScale();
       zoom.select();
@@ -498,4 +499,4 @@ async function init() {
   });
   ready();
 }
-init().catch(error => showStatus(`PDF.js 初始化失败：${error.message}`));
+init().catch(error => showStatus(t`PDF.js 初始化失败：${error.message}`));

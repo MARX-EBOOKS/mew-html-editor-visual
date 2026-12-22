@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const t = typeof module === "object" && module.exports ? require("./i18n.js") : globalThis.MewTranslate || String.raw;
   const tags = [
     { id: "b", label: "B", shortcut: "b", open: "<b>", close: "</b>", title: "Alt+B / b" },
     { id: "i", label: "I", shortcut: "i", open: "<i>", close: "</i>", title: "Alt+I / i" },
@@ -184,11 +185,11 @@
       const select = () => cursors.map(({ start, end }) => range(start, end));
       if (editor.document?.applyEdits) editor.document.applyEdits(changes, { editor, origin: source, selections: select });
       else {
-        if (editor.getRawOptions().readOnly) throw new Error('当前文件只读');
+        if (editor.getRawOptions().readOnly) throw new Error(t`当前文件只读`);
         editor.pushUndoStop();
         const applied = editor.executeEdits(source, changes.map(edit => ({ range: range(edit.start, edit.end), text: edit.text, forceMoveMarkers: true })), select);
         editor.pushUndoStop();
-        if (applied === false) throw new Error('编辑器未能应用替换');
+        if (applied === false) throw new Error(t`编辑器未能应用替换`);
       }
       if (operations.length === 1 && tag) editor.revealRangeInCenterIfOutsideViewport(editor.getSelection());
       editor.focus();
@@ -198,11 +199,11 @@
 
   const MIN_SCALE = .8, MAX_SCALE = 1.6, SNAP = 56;
   const DOCKS = [
-    ["editor-top", "栏上", "停靠编辑框上方（与编辑框等宽）"],
-    ["editor-bottom", "栏下", "停靠编辑框下方（与编辑框等宽）"],
-    ["window-top", "窗上", "停靠窗口顶部（与窗口等宽）"],
-    ["window-bottom", "窗下", "停靠窗口底部（与窗口等宽）"],
-    ["floating", "浮动", "自由浮动（可拖动、可拉伸）"]
+    ["editor-top", t`栏上`, t`停靠编辑框上方（与编辑框等宽）`],
+    ["editor-bottom", t`栏下`, t`停靠编辑框下方（与编辑框等宽）`],
+    ["window-top", t`窗上`, t`停靠窗口顶部（与窗口等宽）`],
+    ["window-bottom", t`窗下`, t`停靠窗口底部（与窗口等宽）`],
+    ["floating", t`浮动`, t`自由浮动（可拖动、可拉伸）`]
   ];
   const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
   const node = (tag, className = "", text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
@@ -234,14 +235,14 @@
     panel.dataset.panel = content.id || "tagBar";
     const header = node("div", "fp-header");
     header.id = options.gripId || "tagPanelGrip";
-    header.title = "编辑按钮：按住标题栏拖动可自由浮动，拖到窗口上/下边缘可停靠，双击恢复默认";
-    const title = node("strong", "fp-title", options.title || "编辑按钮");
+    header.title = t`编辑按钮：按住标题栏拖动可自由浮动，拖到窗口上/下边缘可停靠，双击恢复默认`;
+    const title = node("strong", "fp-title", options.title || t`编辑按钮`);
     title.id = options.titleId || "tagPanelTitle";
     const actions = node("span", "fp-actions");
     actions.setAttribute("role", "group");
-    actions.setAttribute("aria-label", "编辑按钮与编辑框尺寸及停靠位置");
+    actions.setAttribute("aria-label", t`编辑按钮与编辑框尺寸及停靠位置`);
     header.append(node("span", "fp-grip", "≡"), title);
-    const hideButton = makeButton("×", "隐藏标签编辑框（Ctrl+Alt+M 重新打开）", "fp-hide");
+    const hideButton = makeButton("×", t`隐藏标签编辑框（Ctrl+Alt+M 重新打开）`, "fp-hide");
     header.append(hideButton);
     hideButton.addEventListener("click", () => setVisible(false));
     content.classList.add("tag-bar");
@@ -252,15 +253,15 @@
       const group = node("span", "fp-scale-actions");
       group.dataset.scaleTarget = target;
       group.setAttribute("role", "group");
-      group.setAttribute("aria-label", `${label}缩放`);
+      group.setAttribute("aria-label", t`${label}缩放`);
       const input = node("input", "fp-scale-input");
-      Object.assign(input, { type: "text", inputMode: "decimal", maxLength: 5, value: "100%", title: `${label}缩放比例：输入 80%–160% 后按回车；双击恢复 100%` });
+      Object.assign(input, { type: "text", inputMode: "decimal", maxLength: 5, value: "100%", title: t`${label}缩放比例：输入 80%–160% 后按回车；双击恢复 100%` });
       input.dataset.scaleInput = target;
-      input.setAttribute("aria-label", `${label}缩放比例`);
-      group.append(node("span", "fp-scale-label", target === "editor" ? "编辑" : "标签"), makeButton("−", `缩小${label}（Ctrl+−）`, "fp-scale-control", { scaleAction: "smaller" }), input, makeButton("＋", `放大${label}（Ctrl+＋）`, "fp-scale-control", { scaleAction: "larger" }));
+      input.setAttribute("aria-label", t`${label}缩放比例`);
+      group.append(node("span", "fp-scale-label", target === "editor" ? t`编辑` : t`标签`), makeButton("−", t`缩小${label}（Ctrl+−）`, "fp-scale-control", { scaleAction: "smaller" }), input, makeButton("＋", t`放大${label}（Ctrl+＋）`, "fp-scale-control", { scaleAction: "larger" }));
       return group;
     };
-    actions.append(makeScale("editor", "编辑框"), makeScale("tag", "标签按钮"));
+    actions.append(makeScale("editor", t`编辑框`), makeScale("tag", t`标签按钮`));
     for (const [dock, label, tip] of DOCKS) actions.append(makeButton(label, tip, "fp-dock", { dock }));
     for (const dir of ["e", "w"]) {
       const handle = node("div", `fp-handle fp-handle-${dir}`);
@@ -424,7 +425,7 @@
     window.addEventListener("mew-tag-panel-reset", () => { editorScale = 1; Object.assign(state, { dock: "editor-top", x: 60, y: 96, w: 520, scale: 1 }); updateScale("editor"); apply(); save(); options.onScaleChange?.({ editorScale, tagScale: state.scale }); });
     const toggle = document.getElementById("tagPanelToggle");
     if (toggle) {
-      toggle.title = panel.hidden ? "打开标签编辑框（Ctrl+Alt+M）" : "隐藏标签编辑框（Ctrl+Alt+M）";
+      toggle.title = panel.hidden ? t`打开标签编辑框（Ctrl+Alt+M）` : t`隐藏标签编辑框（Ctrl+Alt+M）`;
       toggle.setAttribute("aria-keyshortcuts", "Control+Alt+M");
     }
     const setVisible = visible => {
@@ -432,7 +433,7 @@
       host.classList.toggle("bar-bottom", visible && state.dock === "editor-bottom");
       host.classList.toggle("bar-fixed", !visible || state.dock.startsWith("window-") || state.dock === "floating");
       if (toggle) {
-        toggle.textContent = `${visible ? "隐藏" : "打开"}标签编辑框`;
+        toggle.textContent = t`${visible ? t`隐藏` : t`打开`}标签编辑框`;
         toggle.setAttribute("aria-expanded", String(visible));
       }
       updateWindowDock();
@@ -443,11 +444,11 @@
       if (boundEditors.has(editor)) return;
       boundEditors.add(editor);
       const actions = [editor.addAction({
-        id: "mew.tag-panel.visible", label: "显示／隐藏标签面板",
+        id: "mew.tag-panel.visible", label: t`显示／隐藏标签面板`,
         contextMenuGroupId: "mew.tag-panel.settings", contextMenuOrder: 1,
         run: () => setVisible(panel.hidden)
       }), ...DOCKS.map(([dock, , tip], index) => editor.addAction({
-        id: `mew.tag-panel.dock.${dock}`, label: `标签面板：${tip}`,
+        id: `mew.tag-panel.dock.${dock}`, label: t`标签面板：${tip}`,
         contextMenuGroupId: "mew.tag-panel.settings", contextMenuOrder: index + 2,
         run: () => { setVisible(true); setDock(dock); }
       }))];
@@ -467,7 +468,7 @@
       }
     };
   }
-  function renderBar(webview, { scriptUri, floating = false }) {
+  function renderBar(webview, { scriptUri, i18nUri, floating = false }) {
     const nonce = String(Date.now());
     return `<!doctype html>
   <html lang="en">
@@ -513,6 +514,7 @@
   <body>
     <div class="bar">
     </div>
+    ${i18nUri ? `<script nonce="${nonce}" data-language="${escapeHtml(t.language)}" src="${escapeHtml(i18nUri)}"></script>` : ""}
     <script nonce="${nonce}" src="${escapeHtml(scriptUri)}" data-mew-tag-bar data-floating="${floating}"></script>
   </body>
   </html>`;
@@ -568,7 +570,8 @@
       const { vscode, report } = this.host;
       webview.options = { enableScripts: true, localResourceRoots: [this.context.extensionUri] };
       webview.onDidReceiveMessage(message => this.handleMessage(message).catch(report), null, this.context.subscriptions);
-      webview.html = renderBar(webview, { floating, scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "tag-panel.js")).toString() });
+      const uri = name => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, name)).toString();
+      webview.html = renderBar(webview, { floating, scriptUri: uri("tag-panel.js"), i18nUri: uri("i18n.js") });
     }
     resolveWebviewView(view) {
       this.configure(view.webview, false);
@@ -577,7 +580,7 @@
       if (this.panels.has(panel)) return;
       this.panels.add(panel);
       this.setFloating(true);
-      panel.title = "MEW 标签插入栏";
+      panel.title = t`MEW 标签插入栏`;
       panel.onDidDispose(() => {
         this.panels.delete(panel);
         if (!this.panels.size) this.setFloating(false);
@@ -605,7 +608,7 @@
         if (await revealReaderTab(restored)) await vscode.commands.executeCommand("workbench.action.enableCompactAuxiliaryWindow");
         return;
       }
-      const panel = vscode.window.createWebviewPanel("mewReader.floatingBar", "MEW 标签插入栏",
+      const panel = vscode.window.createWebviewPanel("mewReader.floatingBar", t`MEW 标签插入栏`,
         vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
       this.attachPanel(panel);
       await vscode.commands.executeCommand("workbench.action.moveEditorToNewWindow");
@@ -651,7 +654,7 @@
             // Reject conflicting ranges as a unit; never silently discard a cursor's edit.
             const ordered = [...changes].sort((a, b) => a.start - b.start || a.end - b.end);
             if (ordered.some((edit, index) => index && edit.start < ordered[index - 1].end)) {
-              vscode.window.showInformationMessage("标签替换范围重叠，请调整选区后重试。");
+              vscode.window.showInformationMessage(t`标签替换范围重叠，请调整选区后重试。`);
               return false;
             }
             const document = editor.document;
@@ -686,8 +689,8 @@
     button("openPreviousFile", { label: "←", title: "Open Previous File in Folder" }, true);
     button("openNextFile", { label: "→", title: "Open Next File in Folder" }, true);
     button(floating ? "showDockedBar" : "openFloatingBar", {
-      label: floating ? "返回标签栏 ↙" : "另窗打开 ↗",
-      title: floating ? "关闭独立窗口，返回原停靠位置" : "在独立窗口打开标签栏；可在窗口标题栏开启置顶"
+      label: floating ? t`返回标签栏 ↙` : t`另窗打开 ↗`,
+      title: floating ? t`关闭独立窗口，返回原停靠位置` : t`在独立窗口打开标签栏；可在窗口标题栏开启置顶`
     }, true);
     bar.addEventListener("click", event => {
       const element = event.target.closest("button[data-type]");

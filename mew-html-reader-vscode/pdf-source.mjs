@@ -1,3 +1,4 @@
+const t = globalThis.MewTranslate || String.raw;
 // VS Code's resource bridge supports Range, but does not advertise the headers
 // PDF.js uses for automatic range detection. Probe explicitly, retaining native
 // webview URI permissions and remote-file support instead of copying whole PDFs.
@@ -22,7 +23,7 @@ export function requestPdfData(vscode, signal, target = globalThis.window) {
       if (message.error) reject(new Error(message.error));
       else resolve(message.data ? { data: message.data, disableAutoFetch: true } : null);
     };
-    const timeout = setTimeout(() => { cleanup(); reject(new Error("读取 PDF 超时，请重新打开文件。")); }, 30000);
+    const timeout = setTimeout(() => { cleanup(); reject(new Error(t`读取 PDF 超时，请重新打开文件。`)); }, 30000);
     target.addEventListener("message", receive);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) return abort();
@@ -48,10 +49,10 @@ export async function openPdfSource(pdfjs, url, { signal, onError, fetch: fetche
     if (response.status !== 206 || !match || Number(match[1]) !== begin ||
         Number(match[2]) !== end - 1 || Number(match[3]) !== length) {
       await response.body?.cancel();
-      throw new Error("PDF 分段响应无效，请关闭后重新打开文件。");
+      throw new Error(t`PDF 分段响应无效，请关闭后重新打开文件。`);
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length !== end - begin) throw new Error("PDF 分段数据不完整。");
+    if (bytes.length !== end - begin) throw new Error(t`PDF 分段数据不完整。`);
     return bytes;
   };
   try {
@@ -66,7 +67,7 @@ export async function openPdfSource(pdfjs, url, { signal, onError, fetch: fetche
     const total = Number(/^bytes \d+-\d+\/(\d+)$/i.exec(response.headers.get("Content-Range") || "")?.[1]);
     if (!Number.isSafeInteger(total) || total <= 0) {
       await response.body?.cancel();
-      throw new Error(`无法读取 PDF 文件长度（HTTP ${response.status}）。`);
+      throw new Error(t`无法读取 PDF 文件长度（HTTP ${response.status}）。`);
     }
     const initial = await readRange(response, 0, Math.min(total, RANGE_CHUNK_SIZE), total);
     const range = new pdfjs.PDFDataRangeTransport(total, initial, true);

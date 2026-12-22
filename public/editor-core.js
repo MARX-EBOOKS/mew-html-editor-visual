@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const t = globalThis.MewTranslate || String.raw;
 
   // Each document owns its editor model, version snapshot and derived HTML index.
   class DocumentModel {
@@ -89,21 +90,21 @@
     }
     validateEdits(edits) {
       const { source, version } = this.snapshot;
-      if (edits.versionId !== undefined && edits.versionId !== version) throw new Error('编辑器内容已变化，无法应用旧修改');
+      if (edits.versionId !== undefined && edits.versionId !== version) throw new Error(t`编辑器内容已变化，无法应用旧修改`);
       const sorted = edits.map(edit => {
         if (!edit.range) return { ...edit };
         const range = this.model?.validateRange(edit.range);
         if (!range || ['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn']
-          .some(key => !Number.isInteger(edit.range[key]) || range[key] !== edit.range[key])) throw new Error('无效的替换范围');
+          .some(key => !Number.isInteger(edit.range[key]) || range[key] !== edit.range[key])) throw new Error(t`无效的替换范围`);
         return { ...edit, start: this.model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn }),
           end: this.model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }), text: edit.text ?? '' };
       }).sort((a, b) => a.start - b.start || a.end - b.end);
       let previous = null;
       for (const edit of sorted) {
         if (!Number.isInteger(edit.start) || !Number.isInteger(edit.end) || edit.start < 0
-          || edit.end < edit.start || edit.end > source.length || typeof edit.text !== 'string') throw new Error('无效的替换范围');
-        if (previous && (edit.start < previous.end || edit.start === previous.start)) throw new Error('替换范围重叠，请逐条处理');
-        if (edit.expected !== undefined && source.slice(edit.start, edit.end) !== edit.expected) throw new Error('原文已变化，无法应用旧修改');
+          || edit.end < edit.start || edit.end > source.length || typeof edit.text !== 'string') throw new Error(t`无效的替换范围`);
+        if (previous && (edit.start < previous.end || edit.start === previous.start)) throw new Error(t`替换范围重叠，请逐条处理`);
+        if (edit.expected !== undefined && source.slice(edit.start, edit.end) !== edit.expected) throw new Error(t`原文已变化，无法应用旧修改`);
         previous = edit;
       }
       return Object.defineProperty(sorted, 'versionId', { value: version });
@@ -112,8 +113,8 @@
       const api = editor?.getDomNode?.()?.ownerDocument?.defaultView?.monaco;
       if (editor) {
         this.update(this.content);
-        if (!this.model || editor.document !== this) throw new Error('编辑器内容已变化，无法应用旧修改');
-        if (!this.editable || editor.getOption?.(api?.editor.EditorOption.readOnly ?? 104)) throw new Error('当前文件只读');
+        if (!this.model || editor.document !== this) throw new Error(t`编辑器内容已变化，无法应用旧修改`);
+        if (!this.editable || editor.getOption?.(api?.editor.EditorOption.readOnly ?? 104)) throw new Error(t`当前文件只读`);
       }
       edits = this.validateEdits(edits);
       if (!editor) {
@@ -132,7 +133,7 @@
         : selections && (() => selections.map(selection => selection.selectionStartLineNumber !== undefined ? selection
           : api.Selection.fromPositions(this.model.getPositionAt(selection.start), this.model.getPositionAt(selection.end)))));
       editor.pushUndoStop?.();
-      const check = value => { if (value === false) throw new Error('编辑器未能应用替换'); return value; };
+      const check = value => { if (value === false) throw new Error(t`编辑器未能应用替换`); return value; };
       return result?.then ? result.then(check) : check(result);
     }
     parse(document = globalThis.document) {
@@ -348,19 +349,19 @@
       this.editor.document = this.editor.getModel() ? new DocumentModel({ model: this.editor.getModel() }) : null;
       const settingLabels = new Map();
       for (const [index, [name, label, values, read, write]] of [
-        ["wordWrap", "自动换行", ["off", "on"]],
-        ["minimap", "缩略图", [false, true], value => value.enabled, value => ({ enabled: value })],
-        ["renderWhitespace", "显示空白字符", ["none", "all"]],
-        ["guides", "缩进参考线", [false, true], value => value.indentation, value => ({ indentation: value })],
-        ["folding", "代码折叠", [false, true]]
+        ["wordWrap", t`自动换行`, ["off", "on"]],
+        ["minimap", t`缩略图`, [false, true], value => value.enabled, value => ({ enabled: value })],
+        ["renderWhitespace", t`显示空白字符`, ["none", "all"]],
+        ["guides", t`缩进参考线`, [false, true], value => value.indentation, value => ({ indentation: value })],
+        ["folding", t`代码折叠`, [false, true]]
       ].entries()) {
         settingLabels.set(`mew.editor.toggle.${name}`, () => {
           const option = this.editor.getOption(api.editor.EditorOption[name]);
           const enabled = (read ? read(option) : option) !== values[0];
-          return `${label}：${enabled ? "开启" : "关闭"}`;
+          return enabled ? t`${label}：开启` : t`${label}：关闭`;
         });
         this.editor.addAction({
-          id: `mew.editor.toggle.${name}`, label: `切换${label}`,
+          id: `mew.editor.toggle.${name}`, label: t`切换${label}`,
           contextMenuGroupId: "mew.editor.settings", contextMenuOrder: index + 1,
           run: () => {
             const option = this.editor.getOption(api.editor.EditorOption[name]);
@@ -393,11 +394,11 @@
           }
         }
         const groups = [
-          ["view", "视图", id => id.startsWith("mew.view.")],
-          ["editor", "编辑器设置", id => id.startsWith("mew.editor.toggle.")],
-          ["reader", "阅读器设置", id => id.startsWith("mew.reader.") && id !== "mew.reader.workspace"],
-          ["tags", "标签面板设置", id => id.startsWith("mew.tag-panel.") && id !== "mew.tag-panel.visible"],
-          ["diff", "差异设置", id => id.startsWith("replacement-review.toggle.") && id !== "replacement-review.toggle.pdf-selection-sync"]
+          ["view", t`视图`, id => id.startsWith("mew.view.")],
+          ["editor", t`编辑器设置`, id => id.startsWith("mew.editor.toggle.")],
+          ["reader", t`阅读器设置`, id => id.startsWith("mew.reader.") && id !== "mew.reader.workspace"],
+          ["tags", t`标签面板设置`, id => id.startsWith("mew.tag-panel.") && id !== "mew.tag-panel.visible"],
+          ["diff", t`差异设置`, id => id.startsWith("replacement-review.toggle.") && id !== "replacement-review.toggle.pdf-selection-sync"]
         ];
         // Reuse Monaco's own SubmenuAction type so its menu renders the arrow,
         // hover expansion and keyboard navigation. The built-in Peek item is
@@ -508,7 +509,7 @@
     const host = document.querySelector('footer.statusbar');
     if (!host) return null;
     const extra = [...host.children];
-    host.innerHTML = `${host.hasAttribute('data-file-info') ? '<span id="fileInfo"></span>' : ''}<output id="status" role="status" aria-live="polite" aria-atomic="true"></output><span id="positionInfo"></span><span id="languageInfo">${host.dataset.language || '纯文本'} · UTF-8</span><button id="prevFileBtn" type="button" title="上一文件 · 自动保存" aria-label="上一文件">←</button><button id="nextFileBtn" type="button" title="下一文件 · 自动保存" aria-label="下一文件">→</button>`;
+    host.innerHTML = `${host.hasAttribute('data-file-info') ? '<span id="fileInfo"></span>' : ''}<output id="status" role="status" aria-live="polite" aria-atomic="true"></output><span id="positionInfo"></span><span id="languageInfo">${host.dataset.language || t`纯文本`} · UTF-8</span><button id="prevFileBtn" type="button" title="${t`上一文件 · 自动保存`}" aria-label="${t`上一文件`}">←</button><button id="nextFileBtn" type="button" title="${t`下一文件 · 自动保存`}" aria-label="${t`下一文件`}">→</button>`;
     const status = host.querySelector('#status');
     extra.forEach(node => host.insertBefore(node, node.id === 'layoutReset' ? host.querySelector('#prevFileBtn') : status));
     const style = document.createElement('style');
@@ -545,7 +546,7 @@
   const footer = typeof document !== 'undefined' ? mountFooter() : null;
 
   function loadMonaco(path = "/monaco/min/vs") {
-    if (typeof require !== "function") return Promise.reject(new Error("Monaco 加载器未载入"));
+    if (typeof require !== "function") return Promise.reject(new Error(t`Monaco 加载器未载入`));
     require.config({ paths: { vs: path } });
     return new Promise((resolve, reject) => require(["vs/editor/editor.main"], resolve, reject));
   }

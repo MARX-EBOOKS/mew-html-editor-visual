@@ -1,1 +1,1 @@
-python reader-server.py -p 17000
+python reader-server.py -p 17000 @args

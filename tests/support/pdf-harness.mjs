@@ -41,7 +41,7 @@ const diffSource = coreSource + '\n' + (await Promise.all(['pdf-selection-diff.j
   .map(name => readFile(new URL('../../public/pdfdiff/' + name, import.meta.url), 'utf8')))).map(inlineModule).join('\n') + textEditFixture;
 const engineSource = diffSource + '\n' + selectionMappingSource;
 const highlightSource = popupSource.split('// Shared review popup, session, navigation and saving.')[0];
-const providerSource = highlightSource + '\n(() => {\nconst nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;\nconst { fontKeys } = window.PdfSelectionDiff;\nconst { PdfLocator, textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, sourceHover, fontSummary, comparisonRows, reviewIds, readPageText, readPageFonts, layerFonts } = window.PdfReviewProvider;\n'
+const providerSource = highlightSource + '\n(() => {\nconst pdfT = globalThis.MewTranslate || String.raw;\nconst nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;\nconst { fontKeys } = window.PdfSelectionDiff;\nconst { PdfLocator, textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, sourceHover, fontSummary, comparisonRows, reviewIds, readPageText, readPageFonts, layerFonts } = window.PdfReviewProvider;\n'
   + section(reviewFile, '// PDF comparison is one review provider. Selection synchronization remains independent.', 'window.PdfReviewReady = (async () => {')
     .replace('function presentation(context, item) {', `PdfLocator.prototype.prepareReview ||= function ${preparationEntry};\nPdfLocator.prototype.reviewItems ||= function ${reviewEntry};\nfunction presentation(context, item) {`)
   + section(reviewFile, '  host = window.ReplacementReview;', '  return window.PdfReviewProvider;')

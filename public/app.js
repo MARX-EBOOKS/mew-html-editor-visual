@@ -1,8 +1,9 @@
+const t = globalThis.MewTranslate || String.raw;
 // index.html application: documents, persistence, Monaco models and commands.
 let editor, monaco, source, previewTimer = 0, openRevision = 0, closing = false;
 const PREVIEW_DELAY = 200, TAG_PANEL_KEY = 'mewMonacoTagPanel.v1';
 const ui = window.MewEditorUI;
-if (!ui) throw new Error('MewEditorUI 未载入');
+if (!ui) throw new Error(t`MewEditorUI 未载入`);
 const { byId, notify } = ui;
 const state = { path: "", docs: new Map(), cssText: "" };
 const pendingOpens = new Map();
@@ -25,7 +26,7 @@ function persistSession() {
     }));
     backupWarning = false;
   } catch {
-    if (!backupWarning) notify('页面暂存失败；请先保存文件，刷新可能丢失未保存的修改');
+    if (!backupWarning) notify(t`页面暂存失败；请先保存文件，刷新可能丢失未保存的修改`);
     backupWarning = true;
   }
 }
@@ -48,15 +49,15 @@ async function restoreSession() {
       let d;
       try { d = await DocumentModel.load(options); }
       catch (error) {
-        if (!hasDraft) { notify(`无法恢复 ${entry.path}: ${error.message}`); continue; }
+        if (!hasDraft) { notify(t`无法恢复 ${entry.path}: ${error.message}`); continue; }
         d = new DocumentModel({ ...options, text: entry.savedContent, mtime: entry.mtime });
-        notify(`已恢复 ${entry.path} 的暂存内容，但无法读取磁盘文件：${error.message}`);
+        notify(t`已恢复 ${entry.path} 的暂存内容，但无法读取磁盘文件：${error.message}`);
       }
       if (hasDraft && d.content !== entry.content) {
         if (d.savedContent !== entry.savedContent) {
           // Keep the original disk version so saving still detects the conflict.
           d.update(d.content, { text: entry.savedContent, mtime: entry.mtime });
-          notify(`${entry.path} 在暂存后已被外部修改；已保留暂存内容，保存时将检查冲突`);
+          notify(t`${entry.path} 在暂存后已被外部修改；已保留暂存内容，保存时将检查冲突`);
         }
         d.update(entry.content);
         d.model.setValue(d.content);
@@ -68,15 +69,15 @@ async function restoreSession() {
     if (active) switchDoc(active);
   } catch (error) {
     sessionKey = '';
-    notify(`页面暂存不可用：${error.message}`);
+    notify(t`页面暂存不可用：${error.message}`);
   } finally {
     restoringSession = false;
   }
 }
 const core = window.MewEditorCore;
-if (!core) throw new Error('MewEditorCore 未载入');
+if (!core) throw new Error(t`MewEditorCore 未载入`);
 const tagPanel = window.MewTagPanel;
-if (!tagPanel) throw new Error('MewTagPanel 未载入');
+if (!tagPanel) throw new Error(t`MewTagPanel 未载入`);
 const { DocumentModel, MonacoController, createChannel, languageForPath } = core;
 const { tags, attrs, tagMap } = tagPanel;
 let tagEditor;
@@ -122,7 +123,7 @@ async function viewPdf() {
   const name = `mew-reader-${syncSession}`;
   if (window.opener && !window.opener.closed && window.opener.ReaderUI) window.opener.name = name;
   const popup = window.open('', name);
-  if (!popup) return notify('浏览器阻止了 PDF 窗口，请允许此站点打开弹出窗口');
+  if (!popup) return notify(t`浏览器阻止了 PDF 窗口，请允许此站点打开弹出窗口`);
   popup.focus();
   if (popup.location.href !== 'about:blank') return;
   const url = new URL('reader.html', location.href);
@@ -153,7 +154,7 @@ async function saveAndCloseForReader(requestId) {
       window.removeEventListener('pagehide', closed);
       combining = false;
       channel?.postMessage({ source: 'editor', type: 'editor-combine-failed', requestId,
-        error: '文件已保存，但浏览器未允许关闭独立编辑窗口' });
+        error: t`文件已保存，但浏览器未允许关闭独立编辑窗口` });
     }, 500);
   } catch (error) {
     combining = false;
@@ -216,7 +217,7 @@ async function createFileAt(path, text) {
   try {
     return await postJson('/api/create', { path, text });
   } catch (error) {
-    if (error.code !== 'FILE_EXISTS' || !confirm(`${path} 已存在。是否覆盖？`)) throw error;
+    if (error.code !== 'FILE_EXISTS' || !confirm(t`${path} 已存在。是否覆盖？`)) throw error;
     return postJson('/api/create', { path, text, overwrite: true, mtime: error.mtime });
   }
 }
@@ -224,7 +225,7 @@ async function newFile(directory = currentDirectory()) {
   const name = await ui.askFileName({ mode: 'new', directory });
   if (!name) return;
   const path = [directory, name].filter(Boolean).join('/');
-  if (state.docs.has(path)) return notify(`${path} 已经打开`);
+  if (state.docs.has(path)) return notify(t`${path} 已经打开`);
   try {
     await createFileAt(path, '');
     await openFile(path);
@@ -240,7 +241,7 @@ async function saveAs() {
   if (!name) return;
   const target = joinCurrentDirectory(name);
   if (target === d.path) return save();
-  if (state.docs.has(target)) return notify(`${target} 已经打开`);
+  if (state.docs.has(target)) return notify(t`${target} 已经打开`);
   const snapshot = d.content;
   try {
     const data = await d.enqueue(() => createFileAt(target, snapshot));
@@ -559,7 +560,7 @@ async function initMonaco(api) {
   tagEditor = new tagPanel.TagEditor(source);
   editor = source.editor;
   editor.addAction({
-    id: 'mew.openPdf', label: '查看PDF',
+    id: 'mew.openPdf', label: t`查看PDF`,
     contextMenuGroupId: 'navigation', contextMenuOrder: 1,
     run: () => viewPdf().catch(error => notify(error.message))
   });
@@ -647,7 +648,7 @@ async function initMonaco(api) {
 // loader failure or delay cannot leave the file tree blank.
 ui.tree.configure({
   read: rel => api(`/api/tree?path=${encodeURIComponent(rel)}`),
-  open: rel => editor ? openFile(rel) : notify('编辑器仍在加载'),
+  open: rel => editor ? openFile(rel) : notify(t`编辑器仍在加载`),
   activePath: () => state.path
 });
 ui.tree.refresh();

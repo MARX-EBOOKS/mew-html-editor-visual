@@ -2,6 +2,7 @@
 // No service worker, storage, document edits, or application event interception.
 (() => {
   'use strict';
+  const t = globalThis.MewTranslate || String.raw;
   const header = document.querySelector('body > header');
   if (!header || document.getElementById('titlebar-test-button')) return;
   const reader = header.classList.contains('site-header');
@@ -45,9 +46,9 @@
   dialog.id = 'titlebar-test-dialog';
   dialog.setAttribute('aria-labelledby', 'titlebar-test-title');
   dialog.innerHTML = `
-    <h2 id="titlebar-test-title">缩小标题栏</h2>
+    <h2 id="titlebar-test-title">${t`缩小标题栏`}</h2>
     <p data-state role="status"></p>
-    <button type="button" data-close>关闭</button>`;
+    <button type="button" data-close>${t`关闭`}</button>`;
   document.body.append(dialog);
   const overlay = navigator.windowControlsOverlay;
   let installPrompt;
@@ -57,12 +58,12 @@
   function update() {
     const active = Boolean(overlay?.visible);
     document.documentElement.classList.toggle('titlebar-test-overlay', active);
-    button.textContent = '缩小标题栏';
-    button.title = active ? '标题栏已缩小；点击查看恢复方法' : '选择使用应用窗口合并浏览器标题栏';
+    button.textContent = t`缩小标题栏`;
+    button.title = active ? t`标题栏已缩小；点击查看恢复方法` : t`选择使用应用窗口合并浏览器标题栏`;
     dialog.querySelector('[data-state]').textContent = active
-      ? '已开启。可在窗口菜单中恢复标题栏。'
-      : !isSecureContext ? '请使用 localhost 或 HTTPS 地址。'
-      : '请在已安装应用的窗口菜单中开启“隐藏标题栏”；普通 --app 窗口不支持。';
+      ? t`已开启。可在窗口菜单中恢复标题栏。`
+      : !isSecureContext ? t`请使用 localhost 或 HTTPS 地址。`
+      : t`请在已安装应用的窗口菜单中开启“隐藏标题栏”；普通 --app 窗口不支持。`;
     theme.content = getComputedStyle(header).backgroundColor;
   }
   button.addEventListener('click', async () => {

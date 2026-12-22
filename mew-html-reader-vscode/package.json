@@ -27,7 +27,7 @@
       },
       {
         "command": "mewReader.openFloatingBar",
-        "title": "MEW Reader: 在新窗口打开标签插入栏",
+        "title": "%mewReader.openFloatingBar%",
         "icon": "$(link-external)"
       },
       {
@@ -175,27 +175,27 @@
       },
       {
         "command": "mewReader.toggle.pdf-selection-sync",
-        "title": "MEW Reader: 切换PDF 与源码选区联动"
+        "title": "%mewReader.toggle.pdf-selection-sync%"
       },
       {
         "command": "mewReader.toggle.pdf-ocr",
-        "title": "MEW Reader: 切换PDF 文字差异审阅"
+        "title": "%mewReader.toggle.pdf-ocr%"
       },
       {
         "command": "mewReader.toggle.pdf-font",
-        "title": "MEW Reader: 切换PDF 斜体差异审阅"
+        "title": "%mewReader.toggle.pdf-font%"
       },
       {
         "command": "mewReader.toggle.pdf-bold",
-        "title": "MEW Reader: 切换PDF 粗体差异审阅"
+        "title": "%mewReader.toggle.pdf-bold%"
       },
       {
         "command": "mewReader.toggle.pdf-selection",
-        "title": "MEW Reader: 切换PDF 差异高亮"
+        "title": "%mewReader.toggle.pdf-selection%"
       },
       {
         "command": "mewReader.toggle.source-diff",
-        "title": "MEW Reader: 切换源码差异高亮"
+        "title": "%mewReader.toggle.source-diff%"
       }
     ],
     "configuration": {
@@ -205,13 +205,13 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "description": "JSON 配置路径；相对路径以工作区文件夹为基准。留空时从当前 HTML 目录向上查找 .mew-reader.json 或 mew-reader.json。"
+          "description": "%configFile%"
         },
         "mewReader.autoOpenPdf": {
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "打开配置内 HTML 时自动创建同步 PDF 标签页。"
+          "description": "%autoOpenPdf%"
         },
         "mewReader.pdfOpenLocation": {
           "type": "string",
@@ -221,13 +221,13 @@
             "newWindow"
           ],
           "enumDescriptions": [
-            "在当前 HTML 的右侧编辑器组打开",
-            "在当前编辑器组打开",
-            "创建后调用 VS Code 的“将编辑器移到新窗口”命令"
+            "%location.beside%",
+            "%location.active%",
+            "%location.newWindow%"
           ],
           "default": "beside",
           "scope": "window",
-          "description": "首次创建 PDF 标签页的位置。创建后手动移动页签也不会中断同步或把它移回。"
+          "description": "%pdfOpenLocation%"
         }
       }
     },
@@ -456,7 +456,7 @@
     "submenus": [
       {
         "id": "mewReader.diffSettings",
-        "label": "差异设置"
+        "label": "%diffSettings%"
       }
     ]
   },

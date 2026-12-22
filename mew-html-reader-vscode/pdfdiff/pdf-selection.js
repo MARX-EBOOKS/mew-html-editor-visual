@@ -1,3 +1,4 @@
+const t = typeof module === "object" && module.exports ? require("../i18n.js") : globalThis.MewTranslate || String.raw;
 // The same VS Code module owns native source access and PDF-side selection.
 if (typeof module === 'object' && module.exports) {
   const vscode = require('vscode');
@@ -48,10 +49,10 @@ if (typeof module === 'object' && module.exports) {
     async function document(message) {
       const current = reader.current;
       if (disposed || reader.panel !== panel || !current || message.uri !== current.uri.toString(true)
-        || !sameUri(current.volume.pdfUri, reader.panelPdfUri)) throw new Error('文件已切换，请重新审阅。');
+        || !sameUri(current.volume.pdfUri, reader.panelPdfUri)) throw new Error(t`文件已切换，请重新审阅。`);
       const document = await vscode.workspace.openTextDocument(current.uri);
       if (disposed || reader.current !== current || reader.panel !== panel || document.version !== message.version)
-        throw new Error('原文已变化，请重新审阅。');
+        throw new Error(t`原文已变化，请重新审阅。`);
       return document;
     }
     const source = { range, editors, snapshot, publish, document,
@@ -214,17 +215,17 @@ if (typeof module === 'object' && module.exports) {
         review.highlights.clearHighlights(true);
         if (reviewPointer) schedule();
       }
-      savePreference(side === 'source' ? 'sourceDiffHighlight' : 'diffHighlight', !!enabled, '无法保存差异高亮设置');
+      savePreference(side === 'source' ? 'sourceDiffHighlight' : 'diffHighlight', !!enabled, t`无法保存差异高亮设置`);
       publishSources();
       if (enabled) queueWarm();
       if (diffButton) {
-        diffButton.textContent = diffHighlight ? '关闭差异高亮' : '显示差异高亮';
+        diffButton.textContent = diffHighlight ? t`关闭差异高亮` : t`显示差异高亮`;
         diffButton.setAttribute('aria-pressed', String(diffHighlight));
       }
     },
     setSelectionHighlight(enabled) {
       selectionHighlight = !!enabled;
-      savePreference('selectionHighlight', selectionHighlight, '无法保存选区联动设置');
+      savePreference('selectionHighlight', selectionHighlight, t`无法保存选区联动设置`);
       clearTimeout(preparationTask);
       preparationTask = null;
       preparationPages.clear();
@@ -263,7 +264,7 @@ if (typeof module === 'object' && module.exports) {
   const diffButton = document.getElementById('diffHighlightBtn');
   if (diffButton) {
     diffButton.disabled = !selectionHighlight;
-    diffButton.textContent = diffHighlight ? '关闭差异高亮' : '显示差异高亮';
+    diffButton.textContent = diffHighlight ? t`关闭差异高亮` : t`显示差异高亮`;
     diffButton.setAttribute('aria-pressed', String(diffHighlight));
     listen(diffButton, 'click', () => api.setDiffHighlight(!diffHighlight));
   }

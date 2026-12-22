@@ -7,6 +7,7 @@ const CONFIG_NAMES = [".mew-reader.json", "mew-reader.json"];
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, process.argv.includes("--legacy") ? "public_legacy" : "public");
+const LANGUAGE = valueOf(["--lang"]) || process.env.MEW_LANG;
 const MONACO = existsSync(path.join(HERE, "monaco", "min", "vs", "loader.js"))
   ? path.join(HERE, "monaco")
   : path.join(HERE, "node_modules", "monaco-editor");
@@ -534,6 +535,10 @@ async function serveAsset(res, relative, root) {
   if (!isInside(full, root)) return reply(res, 403, "Forbidden", "text/plain");
   try {
     const type = MIME[path.extname(full).toLowerCase()] || (root === PUBLIC ? "text/plain; charset=utf-8" : "application/octet-stream");
+    if (LANGUAGE && full === path.join(PUBLIC, "i18n.js")) {
+      const source = await fs.readFile(full, "utf8");
+      return reply(res, 200, `document.currentScript.dataset.language = ${JSON.stringify(LANGUAGE)};\n${source}`, MIME[".js"]);
+    }
     return reply(res, 200, await fs.readFile(full), type);
   } catch {
     return reply(res, 404, "Not found", "text/plain");

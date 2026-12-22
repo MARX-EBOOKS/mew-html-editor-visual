@@ -1,16 +1,17 @@
 (() => {
   "use strict";
+  const t = globalThis.MewTranslate || String.raw;
   const core = window.MewEditorCore;
-  if (!core) throw new Error("MewEditorCore 未载入");
+  if (!core) throw new Error(t`MewEditorCore 未载入`);
   const tagPanel = window.MewTagPanel;
-  if (!tagPanel) throw new Error("MewTagPanel 未载入");
+  if (!tagPanel) throw new Error(t`MewTagPanel 未载入`);
   const { DocumentModel, MonacoController, createChannel } = core;
   let monaco = null, source = null, tagEditor = null;
   const { tags, attrs, tagMap, blockTagNames } = tagPanel;
   const blockSelector = [...blockTagNames].join(",");
 
   const ui = window.ReaderUI;
-  if (!ui) throw new Error("ReaderUI 未载入");
+  if (!ui) throw new Error(t`ReaderUI 未载入`);
   const { byId, notify } = ui;
   const menuEditors = new WeakSet();
   function bindReaderContextMenu(editor) {
@@ -18,8 +19,8 @@
     menuEditors.add(editor);
     ui.bindContextMenu(editor);
     const actions = [
-      ["mode", "切换源码／可视化编辑", () => setMode()],
-      ["workspace", "分合窗", () => state.workspaceMode === "reader" ? restoreCombinedView() : enterSplitView()]
+      ["mode", t`切换源码／可视化编辑`, () => setMode()],
+      ["workspace", t`分合窗`, () => state.workspaceMode === "reader" ? restoreCombinedView() : enterSplitView()]
     ].map(([id, label, run], index) => editor.addAction({
       id: `mew.reader.${id}`, label,
       contextMenuGroupId: "mew.reader.settings", contextMenuOrder: index + 4,
@@ -87,7 +88,7 @@
         source: "reader", type: "reader-page", volume, page, path: editorPath
       });
     } catch (error) {
-      notify(`当前页无法在独立编辑器中打开：${error.message}`, true);
+      notify(t`当前页无法在独立编辑器中打开：${error.message}`, true);
     }
   }
 
@@ -231,11 +232,11 @@
     updateWorkingCopy(source?.editor.getValue() || "");
     if (state.mode === "visual") renderVisual(scroll);
     else source?.focus();
-    notify(`已${action}`);
+    notify(t`已${action}`);
   }
 
-  const undo = () => restoreHistory("undo", "撤销");
-  const redo = () => restoreHistory("redo", "重做");
+  const undo = () => restoreHistory("undo", t`撤销`);
+  const redo = () => restoreHistory("redo", t`重做`);
 
   function injectEditorDocument(text) {
     const base = `<base href="/api/reader/resource/${encodeURIComponent(state.volume)}/">`;
@@ -321,7 +322,7 @@
       filePath: editorPathCache.get(`${state.volume}:${state.page}`) || "",
       chapterTitle: chapter?.title || volume.title,
       chapterPage: chapter?.page,
-      pageContext: `${volume.shortTitle} · 第 ${state.page} 页`,
+      pageContext: t`${volume.shortTitle} · 第 ${state.page} 页`,
       pageTotal: volume.pages.at(-1) ?? 0,
       pageIndex: index + 1,
       page: state.page,
@@ -353,7 +354,7 @@
       const loaded = readerOnly
         ? candidate == null ? null : { page: candidate, document: new DocumentModel({ editable: false }), editorPath: null }
         : await loadPageOrPrevious(volume, requestedPage);
-      if (!loaded) throw new Error(`第 ${requestedPage} 页及之前没有可用的网页文件`);
+      if (!loaded) throw new Error(t`第 ${requestedPage} 页及之前没有可用的网页文件`);
       if (revision !== state.navigationRevision) return true;
       if (!readerOnly && (previousDocument !== state.document || workingCopyRevision !== state.document.revision || state.document.dirty)) {
         if (!(await save())) return false;
@@ -387,10 +388,10 @@
       if (!pdfOrigin) {
         currentPdfPage = { volume: volume.id, pageLabel: String(requestedPage) };
         reviewPdfReady = ui.setPdf({ url: volume.pdfUrl, textUrl: volume.pdfTextUrl, pageLabel: String(requestedPage) })
-          .catch((error) => notify(`PDF 载入失败：${error.message}`, true));
+          .catch((error) => notify(t`PDF 载入失败：${error.message}`, true));
       }
-      if (page !== requestedPage) notify(`第 ${requestedPage} 页暂无网页文件，已${readerOnly ? "定位" : "显示"}上一可用页 ${page}`);
-      else if (!readerOnly && !document.editable) notify("远程页面：只读");
+      if (page !== requestedPage) notify(readerOnly ? t`第 ${requestedPage} 页暂无网页文件，已定位上一可用页 ${page}` : t`第 ${requestedPage} 页暂无网页文件，已显示上一可用页 ${page}`);
+      else if (!readerOnly && !document.editable) notify(t`远程页面：只读`);
       if (readerOnly) announceReaderPage();
       return true;
     } catch (error) {
@@ -408,7 +409,7 @@
     try {
       await document.saveUntilClean();
       if (document === state.document) markDirty();
-      notify("已保存");
+      notify(t`已保存`);
       const pending = followPdf && document === state.document && !document.dirty
         ? state.pendingPdfNavigation : null;
       if (pending) {
@@ -419,7 +420,7 @@
       }
       return true;
     } catch (error) {
-      notify(`保存失败：${error.message}`, true);
+      notify(t`保存失败：${error.message}`, true);
       return false;
     }
   }
@@ -455,23 +456,23 @@
       pairedWindow = popup;
       announceReaderPage();
       await api("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ splitView: true }) })
-        .catch(error => notify(`无法保存分窗设置：${error.message}`, true));
+        .catch(error => notify(t`无法保存分窗设置：${error.message}`, true));
       return true;
     } catch (error) {
       popup.close();
-      notify(`无法打开独立编辑器：${error.message}`, true);
+      notify(t`无法打开独立编辑器：${error.message}`, true);
       return false;
     }
   }
 
   async function enterSplitView() {
     if (combineRequest) return;
-    if (!state.config?.editorAvailable) return notify("当前阅读器配置没有可用的本地编辑目录", true);
+    if (!state.config?.editorAvailable) return notify(t`当前阅读器配置没有可用的本地编辑目录`, true);
     if (!state.syncSession) state.syncSession = newSession();
     const popup = pairedWindow && !pairedWindow.closed
       ? pairedWindow
       : openEditorWindow();
-    if (!popup) return notify("浏览器阻止了编辑器窗口，请允许此站点打开弹出窗口", true);
+    if (!popup) return notify(t`浏览器阻止了编辑器窗口，请允许此站点打开弹出窗口`, true);
     if (state.workspaceMode === "reader") return openPairedEditor(popup);
     if (state.document.dirty && !(await save({ followPdf: false }))) {
       popup.close();
@@ -499,16 +500,16 @@
       if (pairedWindow?.location.href === "about:blank") pairedWindow.close();
     }
     if (state.syncSession && !pairedWindow?.closed) {
-      notify("正在保存独立编辑器的全部文件并关闭窗口…");
+      notify(t`正在保存独立编辑器的全部文件并关闭窗口…`);
       let timer;
       try {
         await new Promise((resolve, reject) => {
           combineRequest = { id: newSession(), resolve, reject };
-          timer = setTimeout(() => reject(new Error("独立编辑器未确认关闭，请检查该窗口后重试")), 60000);
+          timer = setTimeout(() => reject(new Error(t`独立编辑器未确认关闭，请检查该窗口后重试`)), 60000);
           syncChannel?.postMessage({ source: "reader", type: "reader-combine", requestId: combineRequest.id });
         });
       } catch (error) {
-        notify(`未合窗：${error.message}`, true);
+        notify(t`未合窗：${error.message}`, true);
         return;
       } finally {
         clearTimeout(timer);
@@ -523,7 +524,7 @@
     ui.setWorkspaceMode("combined", state.config?.editorAvailable);
     syncUrl();
     await api("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ splitView: false }) })
-      .catch(error => notify(`无法保存分窗设置：${error.message}`, true));
+      .catch(error => notify(t`无法保存分窗设置：${error.message}`, true));
     location.reload();
   }
 
@@ -537,16 +538,16 @@
     try {
       const result = await current.refresh();
       if (current !== state.document) return;
-      if (result === "conflict") notify("文件已在外部修改；本地未保存内容已保留，请保存副本后重新载入", true);
+      if (result === "conflict") notify(t`文件已在外部修改；本地未保存内容已保留，请保存副本后重新载入`, true);
       else if (result === "updated") {
         source.setValue(current.content);
         if (state.mode === "visual") renderVisual();
         markDirty();
         updateHistoryButtons();
-        notify("已从本地文件刷新");
+        notify(t`已从本地文件刷新`);
       } else if (result === "saved") markDirty();
     } catch (error) {
-      notify(`本地文件刷新失败：${error.message}`, true);
+      notify(t`本地文件刷新失败：${error.message}`, true);
     } finally {
       refreshing = false;
       if (refreshPending) { refreshPending = false; refreshLocalFile(); }
@@ -563,8 +564,8 @@
       const target = doc.getElementById(id) || doc.getElementsByName(id)[0];
       if (target) {
         target.scrollIntoView({ block: "center", inline: "nearest" });
-        notify(`已跳转到 ${href}`);
-      } else notify(`未找到锚点：${href}`);
+        notify(t`已跳转到 ${href}`);
+      } else notify(t`未找到锚点：${href}`);
       return;
     }
     window.open(new URL(href, doc.baseURI).href, "_blank", "noopener");
@@ -634,7 +635,7 @@
     const anchor = selection?.anchorNode?.nodeType === doc.defaultView.Node.ELEMENT_NODE
       ? selection.anchorNode : selection?.anchorNode?.parentElement;
     const container = info && anchor?.closest?.(info.block ? blockSelector : info.name);
-    let action = "已插入";
+    let action = t`已插入`;
     if (container && doc.body.contains(container)) {
       const remove = elementTagInfo(container).kind === info.kind;
       const replacement = remove ? doc.createDocumentFragment() : template.content.firstElementChild;
@@ -644,7 +645,7 @@
       container.replaceWith(replacement);
       if (remove) selectVisualNodes(first, last, doc);
       else selectVisualNodes(replacement, replacement, doc, true);
-      action = remove ? "已移除" : "已替换";
+      action = remove ? t`已移除` : t`已替换`;
     } else {
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
       if (!range) return;
@@ -669,7 +670,7 @@
     const removed = operation.text.length < operation.end - operation.start;
     const wrapped = tag.open + text.slice(start, end) + tag.close;
     const replaced = !removed && operation.text !== wrapped;
-    return removed ? "已移除" : replaced ? "已替换" : "已插入";
+    return removed ? t`已移除` : replaced ? t`已替换` : t`已插入`;
   }
 
   function applySourceEdit(text, start, end, selectStart, selectEnd = selectStart) {
@@ -743,7 +744,7 @@
       },
       tag: (index) => editTag(tags[index]),
       attr: (index) => {
-        if (state.mode === "visual") return notify("属性按钮请在源代码模式使用");
+        if (state.mode === "visual") return notify(t`属性按钮请在源代码模式使用`);
         const attr = attrs[index], { start, end } = source.selection();
         const selected = source.editor.getValue().slice(start, end);
         applySourceEdit(attr.text + selected, start, end, start + (attr.cursorOffset ?? attr.text.length + selected.length));
@@ -778,7 +779,7 @@
             page,
             pdfOrigin: { pageNumber, pageLabel }
           };
-          notify("网页有未保存修改；保存后将切换到当前 PDF 页");
+          notify(t`网页有未保存修改；保存后将切换到当前 PDF 页`);
           return;
         }
         state.pendingPdfNavigation = null;
@@ -809,7 +810,7 @@
       const rememberedPage = normalizePage(localStorage.getItem(LAST_PAGE_KEY));
       const initialVolume = initialParams.get("volume") || rememberedVolume;
       const firstVolume = state.config.volumes.find((item) => item.id === initialVolume) || state.config.volumes[0];
-      if (!firstVolume) throw new Error("配置中没有找到包含 HTML 页面的卷册");
+      if (!firstVolume) throw new Error(t`配置中没有找到包含 HTML 页面的卷册`);
       ui.renderVolumes(state.config.volumes, firstVolume.id);
       const initialPage = normalizePage(initialParams.get("page")) ??
         (firstVolume.id === rememberedVolume && rememberedPage != null ? rememberedPage : firstVolume.pages[0]);
@@ -817,7 +818,7 @@
       if (state.workspaceMode === "reader" && state.config.editorAvailable) await enterSplitView();
     } catch (error) {
       ui.renderNavigation({
-        chapterTitle: "载入失败", chapterPage: null, pageContext: "", pageTotal: "", pageIndex: "",
+        chapterTitle: t`载入失败`, chapterPage: null, pageContext: "", pageTotal: "", pageIndex: "",
         page: "", volume: "", hasPrevious: false, hasNext: false, editable: false
       });
       notify(error.message, true);
@@ -844,11 +845,11 @@
     updateWorkingCopy();
     if (state.document.dirty) {
       state.pendingPdfNavigation = { volume: state.volume, page: requested, pdfOrigin: origin };
-      notify("目录已变化；网页有未保存修改，保存后将匹配当前 PDF 页");
+      notify(t`目录已变化；网页有未保存修改，保存后将匹配当前 PDF 页`);
       return;
     }
     if (page == null) {
-      notify("当前 PDF 页及之前没有可用的网页文件", true);
+      notify(t`当前 PDF 页及之前没有可用的网页文件`, true);
       return;
     }
     await navigate(state.volume, requested, false, origin);

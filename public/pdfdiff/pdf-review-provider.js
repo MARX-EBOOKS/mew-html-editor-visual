@@ -1,5 +1,6 @@
 'use strict';
 // Source/PDF mapping and candidate generation.
+const pdfT = globalThis.MewTranslate || String.raw;
 const nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;
 const pages = new WeakMap(), fontKeys = ['italic', 'bold'], reviewIds = ['pdf-ocr', 'pdf-font', 'pdf-bold'];
 const wordBefore = /(?<=([\p{L}\p{M}\p{N}_'’-]+))/uy, wordAfter = /[\p{L}\p{M}\p{N}_'’-]+/uy;
@@ -30,22 +31,22 @@ function sourceHover(item, model, command) {
     return JSON.stringify(value.trim() ? value : '').replace(/[\\`*_{}\[\]()#+.!<>|~-]/g, '\\$&');
   };
   const pdf = command ? link('PDF:', request) : 'PDF:';
-  const save = command && !item.missing ? `\n\n${link('替换&保存', { ...request, save: true })}` : '';
-  return { value: (item.missing ? `${pdf} PDF OCR 缺少相关文字。` : `HTML: ${text('html')}\n\n${pdf} ${text('pdf')}`) + save,
+  const save = command && !item.missing ? `\n\n${link(pdfT`替换&保存`, { ...request, save: true })}` : '';
+  return { value: (item.missing ? pdfT`${pdf} PDF OCR 缺少相关文字。` : `HTML: ${text('html')}\n\n${pdf} ${text('pdf')}`) + save,
     isTrusted: command ? { enabledCommands: [command] } : false };
 }
 function fontSummary(runs, field) {
-  const states = [['italic', '斜体', new Set()], ['bold', '粗体', new Set()]], reasons = new Set();
+  const states = [['italic', pdfT`斜体`, new Set()], ['bold', pdfT`粗体`, new Set()]], reasons = new Set();
   for (const value of runs) {
     const run = value[field || 'font'];
     if (field && run.reason) reasons.add(run.reason);
     for (const [key, label, values] of states) {
       if (field) values.add(run[key]);
       else if (typeof run[key] === 'boolean' && run[key] !== value.htmlFont[key])
-        values.add(`${label}不一致（HTML ${value.htmlFont[key] ? '是' : '否'} / PDF ${run[key] ? '是' : '否'}${key === 'bold' && run.scanBoldRatio ? '，扫描估计' : ''}）`);
+        values.add(pdfT`${label}不一致（HTML ${value.htmlFont[key] ? pdfT`是` : pdfT`否`} / PDF ${run[key] ? pdfT`是` : pdfT`否`}${key === 'bold' && run.scanBoldRatio ? pdfT`，扫描估计` : ''}）`);
     }
   }
-  return states.map(([, label, values]) => field ? `${label}：${!values.size || values.has(null) ? '未知' : values.size > 1 ? '混合' : values.has(true) ? '是' : '否'}` : [...values].join('；')).filter(Boolean).join('；')
+  return states.map(([, label, values]) => field ? pdfT`${label}：${!values.size || values.has(null) ? pdfT`未知` : values.size > 1 ? pdfT`混合` : values.has(true) ? pdfT`是` : pdfT`否`}` : [...values].join('；')).filter(Boolean).join('；')
     + (reasons.size ? `（${[...reasons].join('；')}）` : '');
 }
 function comparisonRows(value, compact = true, missing = value?.missing, full = value?.selection === true) {
@@ -76,7 +77,7 @@ function pdfFontStyle(font, fallback = '', css = {}) {
   const name = font?.name || fallback;
   // Tesseract placeholder flags do not describe the recognized text.
   if (/glyphlessfont/i.test(name)) return { name, italic: null, bold: null,
-    reason: 'GlyphLessFont 占位字体未保留 OCR 粗斜体信息' };
+    reason: pdfT`GlyphLessFont 占位字体未保留 OCR 粗斜体信息` };
   const italic = /italic|oblique/i.test(css.fontStyle || '')
     || (typeof font?.italic === 'boolean' ? font.italic : /italic|oblique|kursiv/i.test(name) ? true : null);
   const bold = /bold/i.test(css.fontWeight || '') || Number(css.fontWeight) >= 600 || font?.black === true
@@ -199,21 +200,21 @@ function readPageFonts(page) {
     let letters = 0, bold = 0, italic = true;
     for (const [id, count] of counts) {
       const font = pdfFontStyle(id && page.commonObjs?.has(id) ? page.commonObjs.get(id) : null, id || '');
-      if (failed) Object.assign(font, { bold: null, italic: null, reason: '字体读取失败' });
+      if (failed) Object.assign(font, { bold: null, italic: null, reason: pdfT`字体读取失败` });
       else if (invisibleFonts.has(id)) Object.assign(font,
-        { declaredBold: font.bold, declaredItalic: font.italic, reason: font.reason || 'OCR 字体' });
+        { declaredBold: font.bold, declaredItalic: font.italic, reason: font.reason || pdfT`OCR 字体` });
       fonts.set(id, font);
       letters += count;
       if (font.bold) bold += count;
       if (count && !font.italic) italic = false;
     }
-    const reason = bold / letters >= .8 && (bold < letters ? '大部分文字声明为粗体' : '均为粗体');
+    const reason = bold / letters >= .8 && (bold < letters ? pdfT`大部分文字声明为粗体` : pdfT`均为粗体`);
     if (reason || italic) for (const [id, font] of fonts) {
       const heavy = reason && font.bold;
       if (!counts.get(id) || !heavy && !italic) continue;
       if (heavy) Object.assign(font, { declaredBold: true, bold: null });
       if (italic) font.italic = null;
-      font.reason = [font.reason, heavy && reason, italic && '均为斜体'].filter(Boolean).join('：');
+      font.reason = [font.reason, heavy && reason, italic && pdfT`均为斜体`].filter(Boolean).join('：');
     }
     return fonts;
   }).catch(error => { delete data.fonts; throw error; });
@@ -402,7 +403,7 @@ class PdfLocator {
       value.id ||= `${font ? 'font:' : ''}${start}:${end}`;
       if (font) value.text = index.raw.slice(start, end);
       value.pdfSource ||= index.candidateEntry(value);
-      const [option] = value.options ||= [font ? { id: 'format' } : { id: 'pdf', label: '替换' }];
+      const [option] = value.options ||= [font ? { id: 'format' } : { id: 'pdf', label: pdfT`替换` }];
       if (!makeEdits || value.missing) option.edits ||= [];
       else if (font) option.edits ||= index.fontEdits(start, end, font);
       else if (value.selection) option.edits ||= shiftRanges(changes ?? comparisonIndex(comparison).parts.filter(part => part.changed),
@@ -411,7 +412,7 @@ class PdfLocator {
         const split = index.starts?.[start] < index.ends?.[start - 1] || index.starts?.[end] < index.ends?.[end - 1];
         option.edits = split ? [] : index.textEdits(start, end, comparison?.pdf);
       }
-      if (font) Object.assign(option, { title: `替换格式：${value.text}（${fontSummary(value.formats)}）`,
+      if (font) Object.assign(option, { title: pdfT`替换格式：${value.text}（${fontSummary(value.formats)}）`,
         range: { start: index.starts[start], end: index.ends[end - 1] } });
       if (this.editorDocument && (font || value.missing || value.selection && comparison.html.trim()))
         value.range ||= this.editorDocument.rangeAt(start, end, true);
@@ -438,7 +439,7 @@ class PdfLocator {
     const data = this.reviewLists.get(items), index = data?.index || this.index;
     const offset = index.starts[item.sourceStart] ?? index.source.length;
     if (index !== this.editorSourceIndex(documentModel)) return { offset };
-    if (all && data?.partial) throw new Error('完整差异队列仍在准备，请稍后替换全部');
+    if (all && data?.partial) throw new Error(pdfT`完整差异队列仍在准备，请稍后替换全部`);
     const group = all ? data : this.reviewLists.get(item), members = all ? items : group?.items || [];
     let edits = group?.edits ?? members.flatMap(value => value.options[0].edits);
     let next = all || position == null ? items.length : Math.min(position + 1, items.length);
@@ -724,7 +725,7 @@ async function openDifference({ editor, model: expectedModel, pdf, ...request })
     if (!request.userSelection || (item && editor.splitView)) return;
     request.side = 'pdf';
   }
-  if (!item) return host.showNotice({ title: 'PDF 文字差异', message: '文字不一致', anchor: request.anchor,
+  if (!item) return host.showNotice({ title: pdfT`PDF 文字差异`, message: pdfT`文字不一致`, anchor: request.anchor,
     comparison: comparisonRows(request.notice, false, request.notice.missing, true), layout: presentation(context) });
   return openPrepared(provider, context, item, prepared);
 }
@@ -735,7 +736,7 @@ function openPrepared(provider, { editor, model, pdf, snapshot, request }, item,
 function presentation(context, item) {
   const { editor, request, snapshot, documentModel } = context, reader = readerWindow();
   const source = editor?.getDomNode()?.ownerDocument.defaultView || window, split = source !== reader;
-  if (split && request?.side !== 'pdf') return { side: 'html', switchable: true, switchLabel: '查看PDF', host: source.ReplacementReview };
+  if (split && request?.side !== 'pdf') return { side: 'html', switchable: true, switchLabel: pdfT`查看PDF`, host: source.ReplacementReview };
   const { container, eventBus, pdfDocument } = viewer(reader) || {}, locator = currentLocator(reader);
   const entry = item?.pdfSource, group = snapshot === documentModel?.snapshot && locator.reviewLists.get(item);
   const click = request && (!item || item.sourceStart === request.notice?.source?.start) ? request : {};
@@ -747,13 +748,13 @@ function presentation(context, item) {
   const anchors = locator.reviewAnchors(anchor ? entries.filter(value => value !== entry) : entries, pdfDocument);
   anchor ||= anchors.get(entry) || null;
   anchors.delete(entry);
-  return { side: 'pdf', switchable: split, switchLabel: '查看HTML', host: reader.ReplacementReview,
+  return { side: 'pdf', switchable: split, switchLabel: pdfT`查看HTML`, host: reader.ReplacementReview,
     container, eventBus, anchor, highlights: anchor ? [anchor, ...anchors.values()] : [...anchors.values()] };
 }
 function content({ items, context: { documentModel } }, item) {
   const locator = currentLocator(), edits = item?.options[0].edits, data = locator.reviewLists.get(items);
-  return { message: item?.missing ? 'OCR 层缺少相关文字。' : item?.font ? fontSummary(item.formats || [item]) :
-      item ? '文字不一致' : items.length ? '已到末尾，可返回上一条。' : '没有可审阅的差异。',
+  return { message: item?.missing ? pdfT`OCR 层缺少相关文字。` : item?.font ? fontSummary(item.formats || [item]) :
+      item ? pdfT`文字不一致` : items.length ? pdfT`已到末尾，可返回上一条。` : pdfT`没有可审阅的差异。`,
     edits: locator.reviewLists.get(item)?.edits, allEdits: data?.edits, all: data?.partial ? false : undefined,
     comparison: item?.font ? ['htmlFont', 'font'].map((field, i) => ({ label: i ? 'PDF' : 'HTML', parts: [{ text: fontSummary(item.formats, field) }] }))
       : comparisonRows(item?.comparison, !item?.selection, item?.missing, item?.selection),
@@ -800,7 +801,7 @@ function onSources({ detail: { editor, pdf, enabled, diffEnabled } }) {
   });
   if (diffEnabled) selection(window)?.showReviewPointer(editor, data.items, data);
   if (registered || !editor.addAction) return;
-  const action = editor.addAction({ id: actionId, label: '查看 PDF 差异', async run(_, request) {
+  const action = editor.addAction({ id: actionId, label: pdfT`查看 PDF 差异`, async run(_, request) {
     const context = { editor, version: request.version, request: { side: 'pdf' } };
     const index = locator.prepareReview(context), span = request.selection;
     if (!index || context.model.uri.toString() !== request.model) return;
@@ -825,7 +826,7 @@ function setReviewEnabled(value, key, persist = true) {
   if (text) locator.textEnabled = value;
   else locator.fontStyles = fontKeys.filter(name => key && name !== key ? locator.fontStyles.includes(name) : value);
   if (persist) for (const style of key ? [key] : fontKeys) api?.savePreference(`${style}Detection`, text ? value : !!value,
-    text ? '无法保存文字差异设置' : '无法保存字体探测设置');
+    text ? pdfT`无法保存文字差异设置` : pdfT`无法保存字体探测设置`);
   if (text) try { localStorage.setItem('mew.pdf-review.enabled', String(value)); } catch { }
   for (let i = text ? 1 : 0; i < reviewIds.length; i++) host.invalidate(reviewIds[i]);
   if (!text) api?.clearReviewPointer();
@@ -851,13 +852,13 @@ window.PdfReviewReady = (async () => {
     textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, fontSummary, comparisonRows, readPageText, readPageFonts, layerFonts,
     ...(!nativeEditor && { sourceHover }) };
   const unregister = ['text', ...fontKeys].map((key, i) => host.register({ ...review, id: reviewIds[i],
-    label: ['PDF 文字差异审阅', 'PDF 斜体探测', 'PDF 粗体探测'][i], get locator() { return window.PdfReviewProvider.locator; },
+    label: [pdfT`PDF 文字差异审阅`, pdfT`PDF 斜体探测`, pdfT`PDF 粗体探测`][i], get locator() { return window.PdfReviewProvider.locator; },
     isEnabled: () => i ? currentLocator().fontStyles.includes(key) : currentLocator().textEnabled,
     setEnabled: value => i ? (readerWindow().PdfReviewProvider || window.PdfReviewProvider).setFontEnabled(value, key) : setReviewEnabled(value, key) }));
   for (const [id, label, setting, setEnabled, toggleOnly] of [
-    ['pdf-selection', 'PDF 差异高亮', 'enabled', value => selection()?.setDiffHighlight(value), true],
-    ['source-diff', '源码差异高亮', 'sourceEnabled', value => selection()?.setDiffHighlight(value, 'source'), true],
-    ['pdf-selection-sync', 'PDF 与源码选区联动', 'selectionEnabled', value => selection()?.setSelectionHighlight(value)]
+    ['pdf-selection', pdfT`PDF 差异高亮`, 'enabled', value => selection()?.setDiffHighlight(value), true],
+    ['source-diff', pdfT`源码差异高亮`, 'sourceEnabled', value => selection()?.setDiffHighlight(value, 'source'), true],
+    ['pdf-selection-sync', pdfT`PDF 与源码选区联动`, 'selectionEnabled', value => selection()?.setSelectionHighlight(value)]
   ]) unregister.push(host.register({ id, label, toggleOnly, setEnabled, isEnabled: () => selection()?.[setting] === true,
     available: () => { const api = selection(); return !!api && (setting === 'selectionEnabled' || api.selectionEnabled); } }));
   let previousPdf = viewer()?.pdfDocument, previousEnabled, previousFonts = currentLocator().fontStyles;
