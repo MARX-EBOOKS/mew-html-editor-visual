@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { capturedNames as names, recording } from './support/pdf-cases.mjs';
 import { launchBrowser } from './support/browser.mjs';
 
 for (const folder of ['public', 'mew-html-reader-vscode']) {
@@ -53,6 +54,43 @@ for (const folder of ['public', 'mew-html-reader-vscode']) {
       assert.ok(result.marks >= 2);
       assert.equal(result.mapped, 'VRoot');
       assert.equal(result.replaced, '<p>Lead &amp; <i>VRoot</i> and <i>VRoot</i> tail.</p>');
+      // Replay actual document and rendered-layer coordinates in both module builds.
+      const measured = await page.evaluate(records => {
+        const { PdfConnections } = PdfSelectionDiff;
+        const counts = {};
+        for (const [name, data] of Object.entries(records)) {
+          const pdf = {}, { numbers, raw, pages } = data;
+          const locator = new PdfReviewProvider.PdfLocator({}, { document, getPdf: () => pdf, getSourcePages: () => numbers });
+          const source = new PdfConnections(locator, data.source);
+          const layers = pages.map(({ number, start, end }) => {
+            const layer = document.createElement('div');
+            layer.className = 'page';
+            layer.dataset.pageNumber = number;
+            return new PdfConnections(locator, { raw: raw.slice(start, end), layer, parts: [] });
+          });
+          source.connect(layers);
+          for (const page of pages) page.parts ??= [];
+          const full = new PdfConnections(locator, { raw, pages, sourcePages: numbers });
+          locator.documents.set(pdf, new Map([['pages:' + numbers.join(','), full]]));
+          const { items } = source.getDifferences(layers);
+          counts[name] = 0;
+          for (const item of items) {
+            if (item.missing) continue;
+            const { start, end } = item.pdfRange;
+            const n = pages.findIndex(p => p.start <= start && end <= p.end);
+            if (n < 0) throw new Error(name + ' marker outside recorded pages');
+            const [location] = locator.findLocations(pdf, [source.candidateEntry(item)], true);
+            if (location.targets.length !== 1 || location.targets[0].pageNumber !== pages[n].number)
+              throw new Error(name + ' marker opened on the wrong page at ' + item.sourceStart);
+            const { focusHit: local } = layers[n].locateLayer([], location.targets);
+            if (!local || local.start + pages[n].start !== start || local.end + pages[n].start !== end)
+              throw new Error(name + ' projected marker differs at ' + item.sourceStart);
+            counts[name]++;
+          }
+        }
+        return counts;
+      }, Object.fromEntries(names.map(name => [name, recording(name)])));
+      for (const name of names) assert.ok(measured[name] > 0, name);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

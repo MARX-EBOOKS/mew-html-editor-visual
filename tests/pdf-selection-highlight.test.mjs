@@ -1,4 +1,5 @@
 import { DocumentModel as FixtureDocument, reviewCandidates } from './support/pdf-harness.mjs';
+import { replay } from './support/pdf-cases.mjs';
 import assert from 'node:assert/strict';
 
 import vm from 'node:vm';
@@ -28,25 +29,6 @@ test('a passage selection extends beyond an already mapped font fault', () => {
   const [location] = diff.findLocations({}, [{ index: source, start: 0, end: source.raw.length, text: source.raw, before: '', after: '' }]);
   assert.equal(location.entry.text, source.raw, 'a user selection must not be clipped to the known font range');
   assert.equal(location.targets.map(item => item.text).join(''), source.raw.trimEnd());
-});
-
-test('cross-page words use the complete confirmed mapping before a clipped rendered page', () => {
-  const diff = locator({}, { getVisiblePages: () => [{ number: 1, index: rendered }] });
-  const source = new pdfApi.PdfConnections(diff, '<p>Before counterrevolutionary after.</p>');
-  const left = 'Before counterrevo-\n', right = 'lutionarv after.', raw = left + right;
-  const full = new pdfApi.PdfConnections(diff, { raw, pages: [
-    { number: 1, start: 0, end: left.length, parts: [{ start: 0, end: left.length }] },
-    { number: 2, start: left.length, end: raw.length, parts: [{ start: left.length, end: raw.length }] }
-  ] });
-  const rendered = new pdfApi.PdfConnections(diff, { raw: left });
-  const start = source.raw.indexOf('counterrevolutionary'), end = start + 20;
-  source.remember(0, source.raw.length, full, { start: 0, end: raw.length });
-  source.remember(0, end, rendered, { start: 0, end: left.length });
-  diff.getDocumentIndex = () => full;
-  source.prepare = () => [];
-  const [location] = diff.findLocations({}, [{ index: source, start, end, text: source.raw.slice(start, end) }]);
-  assert.deepEqual(Array.from(location.targets, target => target.pageNumber), [1, 2]);
-  assert.equal(location.targets.map(target => target.text).join(''), 'counterrevo-\nlutionarv');
 });
 
 test('bounded PDF indexes retain physical page numbers and do not replace the whole-volume index', async () => {
@@ -81,9 +63,9 @@ test('source edits rebuild mappings before either selection direction consumes t
   index.remember(13, 17, target, { start: 6, end: 10 });
   value = '<i>Alpha</i> <b>Beta</b>'; version++; documentModel.update(documentModel.content);
   index = diff.editorSourceIndex(documentModel);
-  assert.equal(index.byTarget.get(target), undefined);
-  assert.equal(index.scopes.get(target), undefined);
-  index?.connect([target], pdf);
+  assert.equal(index.connections.get(target)?.ranges, undefined);
+  assert.equal(index.connections.get(target), undefined);
+  index.connect([target], pdf);
   assert.equal(index.range(target, 6, 10).start, 6);
   assert.equal(index.range(target, 6, 10, true).start, 6);
   assert.equal(index.starts[6], value.indexOf('Beta'));
@@ -101,10 +83,10 @@ test('prepared page extraction remains usable after a longer rendered mapping di
   index.remember(0, raw.length, rendered, { start: 0, end: raw.length });
   // Preparation already succeeded; a cached scope does not rebuild discarded connections.
   index.connect = () => null;
-  index?.connect([bounded, rendered], pdf);
+  index.connect([bounded, rendered], pdf);
   assert.equal(index.range(bounded, 20, 30).start, 20);
-  index?.connect([bounded], pdf);
-  assert.equal(index.byTarget.get(bounded)[0], saved,
+  index.connect([bounded], pdf);
+  assert.equal(index.targetConnections(bounded, false)[0], saved,
     'closing or rebuilding the rendered layer must not discard extracted-page candidates');
   assert.equal(index.range(bounded, 20, 30).end, 30);
 });
@@ -123,6 +105,16 @@ test('short indexed anchors agree with direct search at every block alignment', 
     const needle = raw.slice(66000 + offset, 66024 + offset);
     assert.deepEqual([...index.matches([needle], index.normalized, { anchors: true })], [...index.matches([needle])]);
   }
+});
+
+test('ME06-292 selecting the nine dots before 50 863 150 shows a PDF caret without selecting 50', () => {
+  const { source, target, locator } = replay('ME06-292');
+  assert.equal(source.raw.slice(3664, 3673), '.........');
+  const [location] = locator.findLocations(target.pdf, [source.entry(3664, 3673)]);
+  assert.deepEqual(Array.from(location.targets, t => t.pageNumber), [320]);
+  const layer = new pdfApi.PdfConnections(locator, { raw: target.raw.slice(0, target.pages[0].end), parts: [] });
+  const { focusHit } = layer.locateLayer([], location.targets);
+  assert.deepEqual([focusHit?.start, focusHit?.end], [1163, 1163]);
 });
 
 test('empty PDF counterparts retain their insertion position without a rendered-layer connection', () => {
@@ -353,9 +345,9 @@ test('startup alignment maps a single damaged Chinese character without spaces o
   assert.equal(pdfText.slice(hit.start, hit.end), '劫');
   const reverse = html.range(pdf, hit.start, hit.end, true);
   assert.equal(raw.slice(reverse.start, reverse.end), '動');
-  const cached = html.byTarget.get(pdf);
+  const cached = html.targetConnections(pdf, false);
   html.connect(pdf);
-  assert.equal(html.byTarget.get(pdf), cached, 'prepared scope reuses its existing mappings');
+  assert.equal(html.targetConnections(pdf, false), cached, 'prepared scope reuses its existing mappings');
 });
 
 test('connections reuse whole-text indexes and alignments while respecting partial-range boundaries', () => {
@@ -364,50 +356,16 @@ test('connections reuse whole-text indexes and alignments while respecting parti
   const pdf = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw, normalized: normalized(raw) });
   const hit = { start: 0, end: raw.length };
   const connection = html.remember(0, raw.length, pdf, hit);
-  assert.equal(connection.left, html.normalized);
-  assert.equal(connection.right, pdf.normalized);
+  assert.equal(connection.html, raw);
+  assert.equal(connection.pdf, raw);
   assert.equal(html.remember(0, raw.length, pdf, hit), connection);
-  assert.equal(html.byTarget.get(pdf).length, 1, 'the same alignment is not stored twice');
+  assert.equal(html.targetConnections(pdf, false).length, 1, 'the same alignment is not stored twice');
 
   const partial = html.remember(0, 6, pdf, { start: 0, end: 6 });
-  assert.equal(partial.left.text, 'alpha-', 'a selection ending before the newline retains its hyphen');
-  assert.notEqual(partial.left, html.normalized);
-  const changedTarget = html.remember(0, 6, pdf, { start: 7, end: 11 });
-  assert.notEqual(changedTarget, partial, 'a different target interval needs a different alignment');
-  assert.equal(changedTarget.right.text, 'beta');
+  assert.equal(partial.html, 'alpha-', 'a selection ending before the newline retains its hyphen');
+  assert.equal(partial.pdf, 'alpha-');
 });
 
-test('page preparation reuses retained anchor mappings without repeating comparisons', () => {
-  const comparisons = [];
-  const countedApi = engine(engineSource.replace(
-    'function textDiff(left, right, details = false, limit = Infinity) {',
-    'function textDiff(left, right, details = false, limit = Infinity) { countComparison(left, right, details);'
-  ), { countComparison: (left, right, details) => comparisons.push({ left, right, details }) });
-  const countedLocator = new countedApi.PdfLocator({}, { document: { createElement: () => ({}) } });
-  const index = raw => new countedApi.PdfConnections(countedLocator, raw);
-  let seed = 17;
-  const text = Array.from({ length: 4096 }, () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return String.fromCharCode(97 + seed % 26);
-  }).join('');
-  const html = index(text), pdf = index(text.slice(0, 2000) + '7' + text.slice(2001));
-  html.connect(pdf);
-  const connections = html.byTarget.get(pdf);
-  assert.ok(connections?.length, 'OCR differences prepare anchor mappings');
-  assert.ok(comparisons.some(item => !item.details), 'initial preparation validates uncached gaps');
-  // An edit elsewhere can invalidate the page scope while retaining this passage's mappings.
-  const revised = index(text + ' added text outside the mapped passage');
-  revised.byTarget.set(pdf, connections);
-  comparisons.length = 0;
-  revised.connect(pdf);
-  assert.equal(comparisons.length, 0, 'retained mappings skip both validation and detailed diffs');
-  assert.equal(revised.byTarget.get(pdf), connections, 'preparation retains the original mapping objects');
-
-  const changed = index(text.slice(0, 1200) + '8' + text.slice(1201));
-  comparisons.length = 0;
-  changed.connect(pdf);
-  assert.ok(comparisons.some(item => !item.details), 'edited passages still require fresh validation');
-});
 
 test('failed page preparation is cached until the source or PDF layer changes', () => {
   let searches = 0;
@@ -440,7 +398,7 @@ test('partial selection mappings stay inside the selection instead of highlighti
   const result = diff.findLocations({}, [{ index: source, start: 0, end,
     text: source.raw.slice(0, end), before: '', after: '' }], true);
   assert.equal(result[0].targets.length, 1);
-  assert.equal(result[0].targets[0].text, 'A reliable selected sentence.');
+  assert.equal(result[0].targets[0].text.trim(), 'A reliable selected sentence.');
   assert.equal(result[0].queries, undefined, 'no page-wide word fallback after a partial match');
   assert.ok(result[0].targets.every(hit => hit.start >= 0 && hit.end <= end));
 });

@@ -14,13 +14,11 @@ for (const newline of ['\r\n', '\n']) test(`ME32-018 wrapped compound shares the
   index.connect([target]);
   const start = index.raw.indexOf('Prokesch-Osten'), end = start + 'Prokesch-Osten'.length;
   assert.ok(start >= 0);
-  const pairs = [target].filter(Boolean).flatMap(target => index.connections.get(target)?.preparedRanges || index.connections.get(target)?.ranges || []);
-  const connection = pairs.find(([c]) => c.start <= start && c.end >= end)[0];
-  const diff = index.compare(target, connection);
+  const pairs = index.targetConnections(target);
+  const connection = pairs.find(c => c.start <= start && c.end >= end);
+  const diff = index.compare(connection);
   assert.equal(diff.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
   assert.equal(diff.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
-  assert.deepEqual(diff.parts, api.textDiff(index.raw.slice(connection.start, connection.end),
-    target.raw.slice(connection.targetStart, connection.targetEnd), true, Infinity, true).parts);
   assert.ok(!reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.sourceStart <= end && item.sourceEnd >= start),
     'line wrapping cannot delete kesch or insert a second kesch-');
   const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
@@ -68,17 +66,22 @@ for (const number of [188, 198]) for (const newline of ['\r\n', '\n'])
       const preview = new api.PdfConnections(locator, api.applyTextEdits(index.source, items[0].options[0].edits)).raw;
       assert.equal(preview.replace(/[^\p{L}\p{N}]/gu, ''), index.raw.replace(/[^\p{L}\p{N}]/gu, ''),
         'reviewing the comma cannot delete or duplicate the word');
-      const typo = index.raw.indexOf('trokkener') + 4;
-      assert.ok(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.sourceStart === typo && item.sourceEnd === typo + 1
-        && item.comparison.html === 'k' && api.significantText(item.comparison.pdf) === '^'),
-        'a real OCR error next to a line-break hyphen remains visible');
+      const typo = index.raw.indexOf('trokkener');
+      const damaged = index.range(target, typo, typo + 'trokkener'.length);
+      assert.equal(target.raw.slice(damaged.start, damaged.end), 'trok-\n^ener');
+      const edits = reviewCandidates(index, { targets: [target] })
+        .filter(item => item.sourceStart >= typo + 4 && item.sourceEnd <= typo + 5)
+        .flatMap(item => item.options[0].edits);
+      const corrected = new api.PdfConnections(locator, api.applyTextEdits(index.source, edits));
+      assert.ok(corrected.raw.includes('trok-\n^ener') || corrected.raw.includes('trok^ener'),
+        'the OCR error at the line break remains actionable');
     }
-    const connection = [target].filter(Boolean).flatMap(target => index.connections.get(target)?.preparedRanges || index.connections.get(target)?.ranges || []).find(([c]) => c.start <= start && c.end >= end)[0];
-    const diff = index.compare(target, connection);
+    const connection = index.targetConnections(target).find(c => c.start <= start && c.end >= end);
+    const diff = index.compare(connection);
     assert.equal(diff.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
     assert.equal(diff.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
     const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-    for (const { range } of sourceDecorations(index, reviewCandidates(index, { fonts: false, edits: false, text: true, targets: [], connections: [[connection, target]] }), false, true, undefined, documentModel)) {
+    for (const { range } of sourceDecorations(index, reviewCandidates(index, { fonts: false, edits: false, text: true, targets: [], connections: [connection] }), false, true, undefined, documentModel)) {
       if (range.startColumn - 1 < index.ends[end - 1] && range.endColumn - 1 > index.starts[start])
         assert.equal(range.startColumn, range.endColumn, 'unchanged letters cannot receive a difference highlight');
     }

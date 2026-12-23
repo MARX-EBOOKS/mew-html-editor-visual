@@ -68,7 +68,7 @@ test('real ME08 corrupted OCR uses normal text additions, warnings and no missin
       await page.waitForFunction(() => {
         const locator = PdfSelection.locator, index = locator.editorSourceIndex(testEditor.document);
         const target = locator.getDocumentIndex(mockViewer.pdfDocument, [mockViewer.currentPageNumber]);
-        return target && index.scopes.get(target)?.prepared
+        return target && index.connections.get(target)?.prepared
           && (!window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: locator.environment.getTargets() }).items.some(item => item.missing)
             || testEditor.getModel().getAllDecorations().some(mark => mark.options.inlineClassName === 'mew-ocr-diff-text' && !mark.options.before));
       }, null, { timeout: 5000 });

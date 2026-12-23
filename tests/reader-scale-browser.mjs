@@ -25,6 +25,7 @@ try {
     });
     await page.goto(`http://127.0.0.1:${port}/${entry}`);
     const expected = value === 1.3 ? 1.3 : 1;
+    if (entry.startsWith('?')) await page.locator('.monaco-editor').first().waitFor({ state: 'attached' });
     await page.waitForFunction(scale => (window.ReaderUI || window.MewEditorUI)?.editorScale() === scale, expected);
     if (entry.startsWith('?')) assert.equal(await page.locator('#brightness').inputValue(), '115', 'server display settings override stale browser settings');
     for (const target of ['editor', 'tag']) {
@@ -37,8 +38,19 @@ try {
       await saved;
       assert.equal(settings[`${target}Scale`], 1.2);
     }
+    assert.equal(writes.some(patch => 'dark' in patch), false);
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/reader/settings') && response.request().method() === 'PUT');
+    await page.locator('#darkBtn').click();
+    await saved;
+    assert.equal(settings.dark, true);
+    await page.evaluate(() => localStorage.removeItem(window.ReaderUI ? 'readerDark' : 'mewDark'));
     await page.reload();
     await page.waitForFunction(() => (window.ReaderUI || window.MewEditorUI)?.editorScale() === 1.2);
+    assert.equal(await page.evaluate(() => (window.ReaderUI || window.MewEditorUI).isDark()), true);
+    const light = page.waitForResponse(response => response.url().endsWith('/api/reader/settings') && response.request().postDataJSON()?.dark === false);
+    await page.locator('#darkBtn').click();
+    await light;
+    assert.equal(settings.dark, false);
     for (const target of ['editor', 'tag']) assert.equal(await page.locator(`[data-scale-input="${target}"]`).inputValue(), '120%');
     await context.close();
   }

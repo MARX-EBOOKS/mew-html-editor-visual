@@ -258,7 +258,7 @@
       "隐藏": "Hide",
       "文件树": "files",
       "文件树加载失败：{0}": "Could not load file tree: {0}",
-      "无法保存缩放设置": "Could not save zoom settings",
+      "无法保存设置": "Could not save settings",
       "无法读取缩放设置": "Could not read zoom settings",
       "标签 · {0}": "Tags · {0}",
       "标签": "Tags",

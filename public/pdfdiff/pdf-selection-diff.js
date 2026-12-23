@@ -309,16 +309,19 @@ function* matchPositions(needle, haystack, anchors) {
 }
 function findMatches(index, queries, haystack = index.normalized, {
   anchors = false, fuzzy = false, before = '', after = '', wholeWords = index.options?.wholeWords,
-  best = false, limit = Infinity, contextual = false
+  best = false, limit = Infinity, contextual = false, normalizedHits = false
 } = {}) {
   const found = new Map(), word = char => !!char && /[\p{L}\p{N}_]/u.test(char);
   let bestHit = null, bestTied = false;
-  const consider = match => {
+  // Keep sample offsets inside expanded glyphs (ß → ss) until anchor extension finishes.
+  const consider = (begin, end, distance) => {
+    const match = normalizedHits ? { start: begin, end }
+      : { start: haystack.starts[begin], end: end === begin ? haystack.starts[begin] : haystack.ends[end - 1] };
+    if (distance !== undefined) Object.assign(match, { approximate: true, distance });
     const key = `${match.start}:${match.end}`;
     if (found.has(key)) return;
     found.set(key, match);
     if (!best) return;
-    const begin = lowerBound(haystack.starts, match.start), end = lowerBound(haystack.starts, match.end);
     let score;
     if (contextual) {
       // Score the whole short passage around its exact anchor, allowing one OCR substitution.
@@ -374,8 +377,7 @@ function findMatches(index, queries, haystack = index.normalized, {
         if ((begin && haystack.starts[begin] === haystack.starts[begin - 1]) || (end < text.length && haystack.starts[end] === haystack.starts[end - 1])) continue;
         const distance = textDiff(needle, text.slice(begin, end), false, limit).distance;
         if (size && !distance || distance > limit) continue;
-        const start = haystack.starts[begin], stop = size ? haystack.ends[end - 1] : start;
-        consider({ start, end: stop, approximate: true, distance });
+        consider(begin, size ? end : begin, distance);
       }
       continue;
     }
@@ -384,7 +386,7 @@ function findMatches(index, queries, haystack = index.normalized, {
       const end = at + needle.length;
       if (wholeWords && (word(needle[0]) && /[\p{L}\p{N}_]$/u.test(haystack.text.slice(Math.max(0, at - 2), at))
         || word([...needle].at(-1)) && /^[\p{L}\p{N}_]/u.test(haystack.text.slice(end, end + 2)))) continue;
-      consider({ start: haystack.starts[at], end: haystack.ends[end - 1] });
+      consider(at, end);
       if (found.size >= limit || anchors && !best && found.size > 1) return [...found.values()];
     }
   }

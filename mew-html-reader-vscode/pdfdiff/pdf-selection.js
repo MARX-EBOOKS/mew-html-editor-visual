@@ -305,7 +305,7 @@ if (typeof module === 'object' && module.exports) {
       const start = entry.start + (plain && !entry.marked ? text.length - text.trimStart().length : 0);
       return { text: value, before: decode(entry.before || "").slice(-160),
         after: decode(entry.after || "").slice(0, 160), index: entry.index, start, end: start + value.length,
-        marked: entry.marked, difference: entry.difference };
+        marked: entry.marked, difference: entry.difference, pdfRange: entry.pdfRange };
     }).filter(entry => entry.text || entry.marked);
     status.differences = [];
     locationSearch = null;

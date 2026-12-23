@@ -19,7 +19,7 @@ try {
     const result = await page.evaluate(() => {
       const editor = readerMonaco.editor, locator = PdfSelection.locator, index = locator.editorSourceIndex(editor.document);
       const targets = locator.environment.getTargets();
-      index?.connect(targets);
+      index.connect(targets);
       const target = targets.find(t => t.layer), candidates = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: targets }).items;
       const sentence = 'Beweise der Wahrheit und Beweise der Zuverlässigkeit!', at = index.raw.indexOf(sentence);
       const hit = index.range(target, at, at + sentence.length, false, undefined, true);

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+from contextlib import ExitStack
 import sys
 import tempfile
 import threading
@@ -120,14 +121,11 @@ class ReaderBackendTests(unittest.TestCase):
     def test_config_ownership_and_instance_settings(self):
         commands = ([sys.executable, str(ROOT / 'reader-server.py')],
                     ['node', str(ROOT / 'reader-server.js')])
-        processes = []
-        def close():
-            for process in processes:
-                if process.poll() is None:
-                    process.terminate()
-                process.wait(timeout=5)
-                process.stderr.close()
-        self.addCleanup(close)
+        def close(process):
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=5)
+            process.stderr.close()
 
         def start(command, config):
             with socket.socket() as listener:
@@ -135,7 +133,7 @@ class ReaderBackendTests(unittest.TestCase):
                 port = listener.getsockname()[1]
             process = subprocess.Popen([*command, '-c', str(config), '-p', str(port)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            processes.append(process)
+            servers.callback(close, process)
             base = f'http://127.0.0.1:{port}'
             deadline = time.monotonic() + 10
             while True:
@@ -152,7 +150,7 @@ class ReaderBackendTests(unittest.TestCase):
         original = json.loads(self.config.read_text('utf-8'))
         fallback = backend.SETTINGS_FILE.read_bytes()
         for command in commands:
-            with self.subTest(command=command[0]):
+            with self.subTest(command=command[0]), ExitStack() as servers:
                 self.config.write_text(json.dumps(original), 'utf-8')
                 process, base, defaults = start(command, self.config)
                 self.assertEqual(defaults, backend.load_settings())
@@ -160,7 +158,8 @@ class ReaderBackendTests(unittest.TestCase):
                     duplicate = subprocess.run([*other, '-c', str(self.config), '-p', '0'],
                         capture_output=True, timeout=10)
                     self.assertNotEqual(duplicate.returncode, 0)
-                    self.assertIn('http://localhost:' + base.rsplit(':', 1)[1], duplicate.stderr.decode('utf-8', errors='replace'))
+                    port = base.rsplit(':', 1)[1]
+                    self.assertRegex(duplicate.stderr, rb'http://(?:127\.0\.0\.1|localhost):' + port.encode() + rb'\b')
                 second_config = self.root / 'second.json'
                 second_config.write_text(json.dumps({**original, 'settings': {'paper': '#123456'}}), 'utf-8')
                 second, second_base, separate = start(command, second_config)
@@ -173,14 +172,14 @@ class ReaderBackendTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.config.read_text('utf-8'))['settings']['brightness'], 111)
                 self.assertEqual(json.loads(second_config.read_text('utf-8'))['settings']['brightness'], 122)
                 self.assertEqual(backend.SETTINGS_FILE.read_bytes(), fallback)
-                for running in (process, second):
-                    running.terminate()
-                    running.wait(timeout=5)
+                # Release Popen handles too, so a dead Windows PID is no longer queryable.
+                servers.close()
+                del process, second
                 # Windows termination leaves the PID record; both backends must recover it.
                 restarted, _, saved = start(commands[1] if command == commands[0] else commands[0], self.config)
                 self.assertEqual(saved['brightness'], 111)
-                restarted.terminate()
-                restarted.wait(timeout=5)
+                servers.close()
+                del restarted
 
     def test_js_and_fastapi_http_contracts_match(self):
         self.start()

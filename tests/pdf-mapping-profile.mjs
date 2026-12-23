@@ -48,15 +48,16 @@ for (let iteration = -3; iteration < iterations; iteration++) {
   }));
   measuring = iteration >= 0;
   const start = performance.now(), index = new api.PdfConnections(locator, fixture.html);
-  index?.connect(targets, {});
-  const pairs = targets.filter(Boolean).flatMap(target => index.connections.get(target)?.ranges || []);
+  index.connect(targets);
+  const pairs = index.pairs;
   const marks = api.sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: pairs }), true, true, undefined, new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }));
   const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: targets });
   const elapsed = performance.now() - start;
   measuring = false;
   assert.ok(pairs.length && marks.length && candidates.length, 'Profile must exercise mapped differences');
-  for (const [connection, target] of pairs) {
-    const diff = index.compare(target, connection);
+  for (const connection of pairs) {
+    const { target } = connection;
+    const diff = index.compare(connection);
     assert.ok(diff, 'Mapped passage exceeds the comparison budget');
     assert.equal(diff.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
     assert.equal(diff.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));

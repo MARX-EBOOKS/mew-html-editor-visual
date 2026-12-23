@@ -223,7 +223,7 @@ test('a cross-page gap already reachable by selection is not reported as missing
   source.connections.set(target, { prepared: true, scope: { start: 0, end: source.raw.length },
     ranges: [first, second], preparedRanges: [first, second] });
   source.prepared = { pdf: {}, full: target, pages: [target], pairs: [first, second],
-    connections: [[first, second]], fonts: [{ parts: target.parts, pages: target.pages, fontVersion: target.fontVersion }] };
+    connections: [first], fonts: [{ parts: target.parts, pages: target.pages, fontVersion: target.fontVersion }] };
   const [range] = source.candidates([target], [first, second], true).missingRanges;
   assert.equal(source.raw.slice(range.sourceStart, range.sourceEnd), ' footnote ');
   assert.equal(range.resolved, true);
@@ -238,7 +238,7 @@ test('a cross-page gap already reachable by selection is not reported as missing
   numbered.connections.set(numberedTarget, { prepared: true, scope: { start: 0, end: numbered.raw.length },
     ranges: [numberedFirst, numberedSecond], preparedRanges: [numberedFirst, numberedSecond] });
   numbered.prepared = { pdf: {}, full: numberedTarget, pages: [numberedTarget],
-    pairs: [numberedFirst, numberedSecond], connections: [[numberedFirst, numberedSecond]],
+    pairs: [numberedFirst, numberedSecond], connections: [numberedFirst],
     fonts: [{ parts: numberedTarget.parts, pages: numberedTarget.pages, fontVersion: numberedTarget.fontVersion }] };
   assert.ok(!reviewCandidates(numbered, { fonts: false, edits: true, text: true, targets: [numberedTarget] }).some(item => item.missing));
 
@@ -249,7 +249,7 @@ test('a cross-page gap already reachable by selection is not reported as missing
   hidden.connections.set(target, { prepared: true, scope: { start: 0, end: hidden.raw.length },
     ranges: [missingFirst, missingSecond], preparedRanges: [missingFirst, missingSecond] });
   hidden.prepared = { pdf: {}, full: target, pages: [target], pairs: [missingFirst, missingSecond],
-    connections: [[missingFirst, missingSecond]], fonts: [{ parts: target.parts, pages: target.pages, fontVersion: target.fontVersion }] };
+    connections: [missingFirst], fonts: [{ parts: target.parts, pages: target.pages, fontVersion: target.fontVersion }] };
   assert.ok(reviewCandidates(hidden, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.missing
     && item.comparison.html.includes('omitted')));
 });

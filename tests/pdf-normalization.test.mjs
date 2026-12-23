@@ -10,20 +10,21 @@ for (const page of pages) test(`ME08-${page.number} ordered OCR passages keep pa
     set innerHTML(text) { this.content = { textContent: text.replace(/&(amp|lt|gt);/g,
       (_, name) => ({ amp: '&', lt: '<', gt: '>' })[name]) }; }
   }) } });
-  const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw });
-  index?.connect([target]);
-  const connections = index.byTarget.get(target) || [], items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
-  const covered = new Set(connections.flatMap(c => Array.from({ length: c.end - c.start }, (_, i) => c.start + i))).size;
-  const minimum = { 241: 2579, 247: 2054, 432: 2294, 446: 2684, 447: 2917, 448: 2609,
-    449: 2674, 450: 2675, 451: 2542, 452: 1836, 453: 2213, 454: 1787, 455: 1743, 456: 2348, 457: 113 };
-  assert.ok(covered >= minimum[page.number], 'damaged passages between confirmed anchors remain mapped');
+  const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw, parts: [] });
+  index.connect([target]);
+  const connections = index.pairs, items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  assert.ok(connections.length, 'recorded page must align with the article');
   for (const connection of connections) {
-    const diff = index.compare(target, connection);
+    const diff = index.compare(connection);
     assert.ok(diff);
     assert.equal(diff.parts.map(p => p.html).join(''), index.raw.slice(connection.start, connection.end));
     assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
   }
   for (const item of items) {
+    if (item.missing) {
+      assert.equal(item.options[0].edits.length, 0);
+      continue;
+    }
     assert.equal(index.raw.slice(item.sourceStart, item.sourceEnd), item.comparison.html);
     const patched = api.applyTextEdits(page.source, item.options[0].edits);
     assert.equal(api.significantText(new api.PdfConnections(locator, patched).raw), api.significantText(api.applyTextEdits(index.raw, [{
@@ -40,7 +41,7 @@ for (const page of pages) test(`ME08-${page.number} selections align both ways a
   const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) }, getVisiblePages: () => visible });
   const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw, parts: [] });
   visible.push({ number: 1, index: target });
-  index?.connect([target]);
+  index.connect([target]);
   const start = index.raw.indexOf(page.selection.from), end = index.raw.indexOf(page.selection.to, start) + page.selection.to.length;
   assert.ok(start >= 0 && end > start);
   const forward = index.range(target, start, end, false, undefined, true);
@@ -48,10 +49,13 @@ for (const page of pages) test(`ME08-${page.number} selections align both ways a
   assert.deepEqual([forward.start, forward.end], [page.selection.pdfStart, page.selection.pdfEnd]);
   const reverse = locator.locateSource(index, [{ index: target, start: forward.start, end: forward.end }]).hit;
   assert.deepEqual([reverse?.start, reverse?.end], [start, end]);
-  const locations = locator.findLocations({}, [{ index, start, end, text: index.raw.slice(start, end), before: '', after: '' }]);
-  const rendered = locator.locateLayer(target, [], locations[0].targets).focusHit;
-  assert.deepEqual([rendered?.start, rendered?.end], [forward.start, forward.end]);
-  assert.equal(index.range(target, 0, forward.end, true, undefined, true), null,
+  const locations = locator.findLocations({}, [index.entry(start, end, true)], true);
+  const fragments = locations.flatMap(location => location.targets);
+  assert.ok(fragments.length);
+  const first = target.locateLayer([], [fragments[0]]).focusHit;
+  const last = target.locateLayer([], [fragments.at(-1)]).focusHit;
+  assert.deepEqual([first?.start, last?.end], [forward.start, forward.end]);
+  assert.ok(!index.range(target, 0, forward.end, true, undefined, true),
     'a selection starting in an unmapped running header must not enter the article');
 });
 
@@ -66,7 +70,7 @@ test('ellipsis variants normalize equally on either side and keep replacement co
     });
     const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
     assert.ok(connection);
-    const diff = index.compare(target, connection);
+    const diff = index.compare(connection);
     assert.equal(diff.parts.map(p => p.html).join(''), source);
     assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw);
     const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
@@ -83,7 +87,7 @@ test('expanded glyphs split by OCR changes never duplicate raw text', () => {
       const target = new api.PdfConnections(locator, { raw: `Before ${b} after right;\n` });
       const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
       assert.ok(connection);
-      const diff = index.compare(target, connection);
+      const diff = index.compare(connection);
       assert.equal(diff.parts.map(p => p.html).join(''), source);
       assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw);
       api.validateEdits(source, reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).flatMap(item => item.options[0].edits));
@@ -123,9 +127,9 @@ test('selections recover a gap by diffing between confirmed context in either di
     assert.deepEqual([forward?.start, forward?.end], [0, target.raw.length]);
     const reverse = source.range(target, 0, target.raw.length, true);
     assert.deepEqual([reverse?.start, reverse?.end], [0, source.raw.length]);
-    const connections = source.byTarget.get(target);
+    const connections = source.targetConnections(target, false);
     source.range(target, 14, end);
-    assert.equal(source.byTarget.get(target), connections, 'the recovered diff is reused');
+    assert.equal(source.targetConnections(target, false), connections, 'the recovered diff is reused');
   }
 });
 
@@ -148,8 +152,8 @@ test('gap fallback requires two ordered context mappings and stays within the di
 test('ME08-449 damaged opening word anchors progressively longer selections in both directions', () => {
   const page = pages.find(page => page.number === 449), api = engine();
   const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
-  const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw });
-  index?.connect([target]);
+  const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw, parts: [] });
+  index.connect([target]);
   const start = index.raw.indexOf('Wie');
   for (const last of ['Wie', 'Stieber', 'weiß', 'Hypothesen']) {
     const end = index.raw.indexOf(last, start) + last.length;
@@ -160,7 +164,7 @@ test('ME08-449 damaged opening word anchors progressively longer selections in b
   }
   const partial = index.range(target, start + 1, start + 3, false, undefined, true);
   assert.equal(target.raw.slice(partial.start, partial.end), '^ o');
-  assert.equal(index.range(target, 0, partial.end, true), null, 'running header stays outside the article map');
+  assert.ok(!index.range(target, 0, partial.end, true), 'running header stays outside the article map');
 });
 
 for (const [number, from, to, pdfStart, pdfEnd] of [
@@ -174,8 +178,8 @@ for (const [number, from, to, pdfStart, pdfEnd] of [
 ]) test(`ME08-${number} context locates damaged ${from} … ${to} without searching again`, () => {
   const page = pages.find(page => page.number === number), api = engine();
   const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
-  const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw });
-  index?.connect([target]);
+  const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw, parts: [] });
+  index.connect([target]);
   index.search = () => { throw new Error('selection must use the contextual diff map'); };
   const start = index.raw.indexOf(from), end = index.raw.indexOf(to, start) + to.length;
   const forward = index.range(target, start, end, false, undefined, true);

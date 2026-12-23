@@ -31,21 +31,18 @@ async function run(name, command, args) {
 if (mode === 'unit' || mode === 'all') {
   for (const name of files.filter(name => name.endsWith('.test.mjs') && !name.endsWith('.browser.test.mjs'))) {
     await run(name, process.execPath, ['--max-old-space-size=512', '--test', '--test-concurrency=1', `tests/${name}`]);
-    if (results.at(-1).exitCode !== 0) break;
   }
 }
-if ((mode === 'browser' || mode === 'all') && results.every(result => result.exitCode === 0)) {
+if (mode === 'browser' || mode === 'all') {
   // Serial browser files avoid CPU contention in latency assertions.
   for (const name of files.filter(name => name.endsWith('.browser.test.mjs'))) {
     await run(name, process.execPath, ['--max-old-space-size=512', '--test', '--test-concurrency=1', `tests/${name}`]);
-    if (results.at(-1).exitCode !== 0) break;
   }
   for (const name of files.filter(name => name.endsWith('-browser.mjs'))) {
-    if (results.at(-1)?.exitCode) break;
     await run(name, process.execPath, ['--max-old-space-size=512', `tests/${name}`]);
   }
 }
-if ((mode === 'backend' || mode === 'all') && results.every(result => result.exitCode === 0)) {
+if (mode === 'backend' || mode === 'all') {
   await run('backend', process.env.PYTHON || 'python', ['-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py', '-v']);
 }
 console.table(results);

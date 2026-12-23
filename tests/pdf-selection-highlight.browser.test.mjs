@@ -1155,8 +1155,8 @@ test('ME08-366 normal OCR fonts remove HTML styles before whole-document indexin
       const results = [['<b>', '</b>'], ['<i>', '</i>'], ['<b><i>', '</i></b>']].map(([opening, closing]) => {
         const html = `<p>${body}</p><p style="text-indent: 0;">${opening}${footer}${closing}</p>`;
         const index = new window.PdfSelectionDiff.PdfConnections(locator, html);
-        index?.connect([target]);
-        const connections = [target].filter(Boolean).flatMap(target => index.connections.get(target)?.ranges || []), items = window.PdfReviewProvider.locator.cacheReview({ index: index, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: connections }).items;
+        index.connect([target]);
+        const connections = index.targetConnections(target, false), items = window.PdfReviewProvider.locator.cacheReview({ index: index, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: connections }).items;
         const documentModel = new window.MewEditorCore.DocumentModel({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
         return { html, raw: target.raw, texts: window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items.length,
           items: items.map(item => item.text),

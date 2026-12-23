@@ -21,7 +21,7 @@ test('mapped first and last PDF words show edge carets and anchor at the same ed
       const highlights = ReviewHighlights.create({ document });
       return ['extra same text', 'same text extra'].map(html => {
         const index = new window.PdfSelectionDiff.PdfConnections(locator, html);
-        index.byTarget.set(target, [{ start: 0, end: html.length, targetStart: 0, targetEnd: 9 }]);
+        index.remember(0, html.length, target, 0, 9);
         const item = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items.find(item => item.missing);
         const hit = index.missingRange(target, item.sourceStart, item.sourceEnd);
         item.pdfSource = { index, start: item.sourceStart, end: item.sourceEnd };
@@ -69,18 +69,18 @@ test('ME08-350 ready page highlights survive a raw diff dominated by OCR whitesp
       const locator = new PdfReviewProvider.PdfLocator({}, { document });
       locator.indexDocument = () => { throw new Error('ready-page highlighting must not index the volume'); };
       const index = new window.PdfSelectionDiff.PdfConnections(locator, fixture.source), target = new PdfSelectionDiff.PdfConnections(locator, { raw: fixture.pdf });
-      index?.connect([target]);
-      const connection = index.byTarget.get(target)[0], diff = index.compare(target, connection);
+      index.connect([target]);
+      const connection = index.targetConnections(target, false)[0], diff = index.compare(connection);
       if (!diff) throw new Error('OCR whitespace discarded the confirmed page diff');
       const editor = monaco.editor.create(document.getElementById('editor'), { value: fixture.source });
       editor.document = new window.MewEditorCore.DocumentModel({ model: editor.getModel() });
-      const items = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items, marks = window.PdfReviewProvider.sourceDecorations(index, window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: true, edits: false, text: true, targets: [], connections: [target].filter(Boolean).flatMap(target => index.connections.get(target)?.ranges || []) }).items, true, true, undefined, editor.getModel());
+      const items = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items, marks = window.PdfReviewProvider.sourceDecorations(index, window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target, false) }).items, true, true, undefined, editor.document);
       const collection = editor.createDecorationsCollection(marks); editor.render(true);
       const corrected = PdfSelectionDiff.applyTextEdits(fixture.source, items.flatMap(item => item.options[0].edits));
       // An unresolved whole-passage fallback must still be rejected.
       const broad = { ...connection, editorDiff: { distance: 129,
         parts: [new PdfSelectionDiff.diffIndex(index.raw, fixture.pdf, 0, 0, true)] } };
-      const rejected = index.compare(target, broad) === null;
+      const rejected = index.compare(broad) === null;
       const result = { rawDistance: diff.distance, comparisons: items.map(item => item.comparison),
         marks: marks.length, applied: collection.length, corrected, rejected };
       editor.dispose(); return result;
@@ -551,7 +551,7 @@ test('format notices suppress matching and unknown styles and stay compact over 
       window.sendNotice = (bold, italic, unmapped = false, textMismatch = false) => {
         target.raw = textMismatch ? index.raw.replace('Word', 'WxrX') : index.raw;
         renderTarget(target);
-        index.byTarget.delete(target);
+        index.connections.delete(target);
         index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
         target.parts[0].font = { bold, italic };
         window.dispatchEvent(new CustomEvent('pdf-selection-difference', { detail: {

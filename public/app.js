@@ -544,10 +544,17 @@ function setTheme(dark) {
   core.setMonacoTheme(monaco, dark);
   refreshPreview();
 }
-async function initMonaco(api) {
-  monaco = api;
+async function initMonaco(editorApi) {
+  monaco = editorApi;
+  const settings = !window.MEWBackend && await api('/api/reader/settings').catch(() => undefined);
+  const dark = settings?.dark ?? (localStorage.getItem('mewDark') === '1');
+  function saveSettings(patch) {
+    api('/api/reader/settings', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch), keepalive: true
+    }).catch(() => notify(t`无法保存设置`, true));
+  }
   source = new MonacoController(monaco, byId('monacoEditor'), {
-    scale: ui.editorScale(), dark: localStorage.getItem('mewDark') === '1'
+    scale: ui.editorScale(), dark
   });
   tagEditor = new tagPanel.TagEditor(source);
   editor = source.editor;
@@ -585,7 +592,7 @@ async function initMonaco(api) {
     if (key === 's') { event.preventDefault(); if (event.shiftKey) saveAs(); else save(); }
     else if (key === 'n' && !event.shiftKey) { event.preventDefault(); newFile(); }
   });
-  await ui.mountTagPanel(source, editTag, openSiblingFile);
+  ui.mountTagPanel(source, editTag, openSiblingFile, settings, saveSettings);
   ui.bindWorkbench({
     submitChanges: window.MEWBackend && (() => window.MEWBackend.submitChanges().catch(error => notify(error.message))),
     configureGit: () => { location.href = "../git-editor.html"; },
@@ -594,7 +601,11 @@ async function initMonaco(api) {
     navigate: openSiblingFile,
     openWindow: openFileWindow,
     closeAll,
-    toggleDark: () => setTheme(!ui.isDark()),
+    toggleDark() {
+      const dark = !ui.isDark();
+      setTheme(dark);
+      if (settings) saveSettings({ dark });
+    },
     refreshPreview,
     openRaw,
     activePath: () => state.path,
@@ -611,7 +622,7 @@ async function initMonaco(api) {
     },
     activateDocument(path) { ++openRevision; switchDoc(path); }
   });
-  setTheme(localStorage.getItem('mewDark') === '1');
+  setTheme(dark);
   sessionReady = restoreSession();
   await sessionReady;
   startReaderSync();

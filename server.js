@@ -11,6 +11,7 @@ const MONACO = existsSync(path.join(__dirname, "monaco", "min", "vs", "loader.js
   ? path.join(__dirname, "monaco") : path.join(__dirname, "node_modules", "monaco-editor");
 const MEWDE = path.join(ROOT, "mewde.css");
 const PORT = getPort();
+const HOST = argValue(["--host"]) || process.env.HOST || undefined;
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
 const DEFAULT_CSS = `body { background: #fff; color: #1d2430; font-family: "Times New Roman", serif; line-height: 1.5; }\na { color: #1167b1; }\n`;
 const changeClients = new Set();
@@ -169,4 +170,7 @@ const server = http.createServer((req, res) => {
 
 const rootWatcher = watch(ROOT, { recursive: true }, publishChange);
 rootWatcher.on("error", error => console.error(`File watcher error: ${error.message}`));
-server.listen(PORT, () => console.log(`MEW HTML editor: http://localhost:${PORT}`));
+server.listen(PORT, HOST, () => {
+  const host = HOST && HOST !== "0.0.0.0" && HOST !== "::" ? HOST : "localhost";
+  console.log(`MEW HTML editor: http://${host.includes(":") ? `[${host}]` : host}:${PORT}`);
+});

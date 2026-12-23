@@ -19,7 +19,8 @@ export async function stopServer(child) {
   const exited = once(child, 'exit');
   if (process.platform === 'win32') {
     const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    await once(killer, 'close');
+    const [status] = await once(killer, 'close');
+    if (status && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   } else child.kill('SIGKILL');
   await exited;
 }

@@ -15,6 +15,68 @@ function fixture(html, raw = html) {
   return { api, locator, source, target };
 }
 
+test('review and both selections keep an OCR typo beside an exact duplicate', () => {
+  const html = 'Der erste Absatz enthält einen Fehler. Der zweite Absatz enthält einen Fehler.';
+  const { source, target } = fixture(html, html.replace('Fehler', 'Fehier'));
+  target.sourcePages = [1];
+  const review = source.getDifferences([target]);
+  const start = html.indexOf('Fehler'), end = start + 6;
+  assert.deepEqual(Array.from(review.items, item => [item.sourceStart, item.comparison.html, item.comparison.pdf]),
+    [[start + 3, 'l', 'i']]);
+  target.search = source.search = () => assert.fail('a confirmed change must not trigger another search');
+  const hit = source.locate(target, source.entry(start, end));
+  assert.equal(target.raw.slice(hit.start, hit.end), 'Fehier');
+  const back = source.locateSource([{ index: target, start: hit.start, end: hit.end }]);
+  assert.deepEqual([back.hit.start, back.hit.end], [start, end]);
+  assert.equal(source.getDifferences([target]), review);
+});
+
+test('a late document index supersedes the first layer and keeps the same marker and fonts', () => {
+  const { api, locator, source } = fixture('Erster Absatz.\nZweiter Absatz mit Fehler.');
+  const numbers = [11, 12], start = source.raw.indexOf('Zweiter'), at = source.raw.indexOf('Fehler') + 3;
+  locator.environment.getSourcePages = () => numbers;
+  locator.environment.getTargets = () => [];
+  const raw = source.raw.replace('Fehler', 'Fehier'), text = raw.slice(start);
+  const layer = new api.PdfConnections(locator, { raw: text, layer: { closest: () => ({ dataset: { pageNumber: 12 } }) },
+    parts: [{ start: 0, end: 7, font: { italic: true } }] });
+  source.connect([layer]);
+  source.remember(at, at + 1, layer, 0, 1);
+  const full = new api.PdfConnections(locator, { raw, sourcePages: numbers, pages: [
+    { number: 11, start: 0, end: start - 1, parts: [] }, { number: 12, start, end: raw.length, parts: [] }
+  ] });
+  locator.documents.set(locator.pdf, new Map([['pages:11,12', full]]));
+  const review = source.getDifferences([layer]);
+  assert.equal(review.items.length, 1);
+  assert.equal(review.items[0].pdfRange.index, full);
+  assert.ok(review.fontSpans.some(span => span.sourceStart === start && span.font.italic));
+  const hit = source.range(layer, at, at + 1);
+  assert.deepEqual([hit.start, hit.end], [at - start, at - start + 1]);
+  assert.equal(hit.connection, source.range(full, at, at + 1).connection);
+  const reverse = source.range(layer, hit.start, hit.end, true);
+  assert.deepEqual([reverse.start, reverse.end], [at, at + 1]);
+  assert.equal(source.range(layer, 0, start - 1), null);
+});
+
+test('folded ligatures and surrogate pairs remain whole on the raw edit path', () => {
+  for (const [html, pdf] of [['ﬃ', 'ffi'], ['ß', 'ss'], ['ß', 'st'], ['ﬁ', 'f'], ['𠀀', '𠀁']]) {
+    const { source, target } = fixture('a' + html + 'b', 'a' + pdf + 'b');
+    const pair = source.remember(0, source.raw.length, target, 0, target.raw.length);
+    assert.deepEqual(Array.from(pair.editorDiff.parts, part => [part.html, part.pdf]), [['a', 'a'], [html, pdf], ['b', 'b']]);
+    const reverse = source.range(target, 1, 1 + pdf.length, true);
+    assert.deepEqual([reverse.start, reverse.end], [1, 1 + html.length]);
+  }
+});
+
+test('a short OCR substitution needs more common text than edits', () => {
+  for (const [pdf, expected] of [['AXC', 'X'], ['XYC', null]]) {
+    const { source, target } = fixture('ABC', pdf);
+    target.sourcePages = [1];
+    source.getDifferences([target]);
+    const hit = source.range(target, 1, 2);
+    assert.equal(hit && pdf.slice(hit.start, hit.end), expected);
+  }
+});
+
 test('one forward connection supplies both directions without a reverse graph', () => {
   const { api, source, target } = fixture('Before a uniquely worded passage after.');
   assert.equal(source.update, undefined, 'connect is the only connection update entry');

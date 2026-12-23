@@ -91,10 +91,10 @@ function pdfTextBaseline(item) {
 function pageData(page) { return pages.get(page) || pages.set(page, {}).get(page); }
 // Start with continuous gutters, then look for short columns between vertical gaps.
 function columnPassages(items) {
-  const rows = items.filter(row => row.text && row.height).sort((a, b) => b.y - a.y);
+  const rows = items.filter(row => row.text && row.height);
   if (rows.length < 2) return [items];
   const gutters = new Set(rows.map(r => Math.floor(r.x - r.height / 2)));
-  const lines = values => new Set(values.map(r => Math.round(r.y / 3))).size;
+  const lines = values => new Set(values.map(r => r.y)).size;
   const beside = (side, other) => lines(side.filter(({ y, height }) =>
     y <= other[0].y + height * 2 && y >= other.at(-1).y - height * 2));
   rows.push({ y: -Infinity });
@@ -130,7 +130,7 @@ function columnPassages(items) {
     if (count >= 6 && starts >= 3) return true;
     const gap = right.reduce((min, r) => Math.min(min, r.x), Infinity) - left.reduce((max, r) => Math.max(max, r.end), -Infinity);
     if (gap < h * 2.5) return false;
-    const aligned = lines(left.filter(a => a.word && right.some(b => b.word && Math.abs(a.y - b.y) <= h / 2)));
+    const aligned = lines(left.filter(a => a.word && right.some(b => b.word && a.y === b.y)));
     if (aligned !== 1) return aligned >= 2 && starts >= 2;
     const height = Math.max(left[0].y, right[0].y) - Math.min(left.at(-1).y, right.at(-1).y);
     return gap >= h * 4 && (local || height <= h / 2);
@@ -139,14 +139,18 @@ function columnPassages(items) {
 function readPageText(page) {
   const data = pageData(page);
   return data.text ||= Promise.resolve().then(() => page.getTextContent()).then(content => {
-    const items = data.items = content.items.filter(item => item.str?.length).map(item => ({
+    data.items = content.items.filter(item => item.str?.length);
+    const rows = data.items.map(item => ({
       item, height: item.height, x: item.transform[4], end: item.transform[4] + item.width, y: pdfTextBaseline(item),
       text: item.str.trim(), wide: item.width >= item.height * 4, word: /\p{L}{2}/u.test(item.str)
-    }));
-    const sorted = items.toSorted((a, b) => Math.round((b.y - a.y) / Math.max(a.height, b.height)) || a.x - b.x);
-    const misaligned = sorted.some((row, i) => i && row.x < sorted[i - 1].x
-      && Math.abs(row.y - sorted[i - 1].y) <= Math.max(row.height, sorted[i - 1].height) * .75);
-    const rows = misaligned ? items : sorted;
+    })).sort((a, b) => a.y - b.y);
+    // Group by baseline before sorting by x. Pairwise height tolerances are not transitive.
+    let base;
+    for (const row of rows) {
+      if (base && row.y - base.y <= Math.max(base.height, row.height) / 2) row.y = base.y;
+      if (row.y !== base?.y || row.height > base.height) base = row;
+    }
+    rows.sort((a, b) => b.y - a.y || a.x - b.x);
     let columns;
     data.columnText = () => columns === undefined ? (columns = assemble(columnPassages(rows))) : columns;
     return assemble();
@@ -157,16 +161,13 @@ function readPageText(page) {
       for (const passage of passages || [rows]) for (const [i, row] of passage.entries()) {
         const { item, y, height: size } = row;
         if (previous && !raw.endsWith('\n')) {
-          const height = Math.max(size, previous.height);
-          if (!i || Math.abs(y - previous.y) > height * (misaligned ? .75 : .5)) raw += '\n';
-          else if (row.x - previous.x - previous.item.width > height * .08) raw += ' ';
+          if (!i || y !== previous.y) raw += '\n';
+          else if (row.x - previous.end > Math.max(size, previous.height) * .08) raw += ' ';
         }
         if (!i && previous) { breaks.push(raw.length); line = undefined; }
         if (size && row.word) {
-          const gap = line && y - line.y, height = Math.max(line?.height ?? 0, size);
-          const start = gap < -height * 1.8 ? raw.lastIndexOf('\n') + 1 : 0;
-          if (start > (breaks.at(-1) ?? 0)) breaks.push(start);
-          if (!line || Math.abs(gap) > height * .6 || size > line.height) line = row;
+          if (line && line.y - y > 1.8 * Math.max(line.height, size)) breaks.push(raw.lastIndexOf('\n') + 1);
+          if (line?.y !== y || size > line.height) line = row;
         }
         parts.push({ start: raw.length, end: raw.length + item.str.length, item });
         raw += item.str + (item.hasEOL ? '\n' : '');
@@ -195,7 +196,7 @@ function readPageFonts(page) {
       }
     } catch { failed = true; }
     const fonts = new Map(), counts = new Map();
-    for (const { item: { fontName, str } } of data.items)
+    for (const { fontName, str } of data.items)
       counts.set(fontName, (counts.get(fontName) || 0) + str.replace(/\s/g, '').length);
     let letters = 0, bold = 0, italic = true;
     for (const [id, count] of counts) {
@@ -228,7 +229,7 @@ function layerFonts(view, layer, refresh) {
   const { fonts, text } = data?.layer || {}, items = new Map();
   if (text) for (const span of view?._textHighlighter?.textDivs || layer.querySelectorAll('span[role="presentation"]')) {
     if (!span.textContent) continue;
-    const item = data.items[items.size]?.item;
+    const item = data.items[items.size];
     if (item?.str !== span.textContent) { items.clear(); break; }
     items.set(span, item);
   }
@@ -306,7 +307,7 @@ class PdfLocator {
     }
     const shared = index.getDifferences(), review = this.currentReview;
     const data = review?.shared === shared ? review : this.review = this.cacheReview(
-      { model, enabled: textEnabled, fontKey: this.fontStyles.join(','), shared, partial: false }, { text: textEnabled });
+      { model, enabled: textEnabled, fontKey: this.fontStyles.join(','), shared, partial: false });
     if (focus) {
       const item = typeof focus === 'string' ? data.items.find(item => item.id === focus)
         : data.items.find(item => item.font && item.sourceStart < span.end && item.sourceEnd > span.start);
@@ -319,16 +320,19 @@ class PdfLocator {
     if (index.raw.slice(span.start, span.end) !== html) return data;
     const changes = missing ? [] : comparisonIndex(notice).parts.filter(part => part.changed);
     if (!missing && !changes.length) return data;
-    let first, last;
-    for (const [at, item] of data.items.entries()) {
-      if ((item.reviewStart ?? item.sourceStart) > span.end) break;
-      if (item.font || !this.overlapsDifference(item, span.start, span.end)) continue;
+    // Text ranges don't overlap. Keep insertions at both edges and skip interleaved fonts.
+    let first, last, at = lowerBound(data.items, span.end + 1, item => item.reviewStart ?? item.sourceStart);
+    while (at > 0) {
+      const item = data.items[--at];
+      if (item.font) continue;
+      if (item.sourceEnd < span.start && item.sourceStart !== item.sourceEnd) break;
+      if (!this.overlapsDifference(item, span.start, span.end)) continue;
       if (item.missing && !missing) return data;
-      first ??= at;
-      last = at;
+      first = at;
+      last ??= at;
     }
     const position = first ?? lowerBound(data.items, span.start, item => item.sourceStart), width = html.length;
-    const selectedItem = { sourceStart: span.start, sourceEnd: span.start + width, selection: true,
+    const selectedItem = { sourceStart: span.start, sourceEnd: span.end, selection: true,
       queueRange: [position, last ?? position], comparison: notice, missing };
     const selectedItems = [], { items } = shared, [change] = changes;
     const group = first === last && /^.$/su.test(html) && this.reviewLists.get(data.items[first]);
@@ -384,11 +388,11 @@ class PdfLocator {
     const contextual = selection && window.PdfSelectionDiff.comparisonIndex(comparison).parts.some(part => !part.changed && part.html);
     return JSON.stringify([!!font, !!selection, change, ...(contextual ? [] : [prefix, suffix])]);
   }
-  cacheReview(data, { fonts = data.shared ? this.fontStyles : false, edits: makeEdits = true, text = true,
+  cacheReview(data, { fonts = data.shared && this.fontStyles, edits: makeEdits = true, text = data.enabled ?? true,
     targets, connections, selected = false, changes } = {}) {
     const { comparisonIndex, shiftRanges } = window.PdfSelectionDiff, { shared } = data;
     const index = data.index ??= shared?.index ?? this.index;
-    const ready = selected || data.partial, groups = ready ? null : new Map();
+    const ready = selected || data.partial;
     if (fonts === true) fonts = fontKeys;
     if (ready || !index.formats || !fonts?.length) fonts = undefined;
     const cached = !targets && !connections && !data.items && shared;
@@ -419,18 +423,14 @@ class PdfLocator {
       data.entries.push(value.pdfSource);
       data.edits.push(...option.edits);
       if (!value.missing) data.plans.push(option);
-      if (selected) { this.reviewLists.set(value, data); continue; }
-      const key = groups && this.pattern(value, index);
-      let group = groups?.get(key);
-      if (!group) {
-        group = { index, items: [], entries: [], edits: [] };
-        groups?.set(key, group);
-        this.reviewLists.set(group.items, group);
-      }
-      group.items.push(value);
-      group.entries.push(value.pdfSource);
-      group.edits.push(...option.edits);
-      this.reviewLists.set(value, group);
+      if (selected) this.reviewLists.set(value, data);
+    }
+    const groups = selected ? [] : Map.groupBy(data.items, item => data.partial ? item : this.pattern(item, index)).values();
+    for (const items of groups) {
+      const group = { index, items, entries: items.map(item => item.pdfSource),
+        edits: items.flatMap(item => item.options[0].edits) };
+      this.reviewLists.set(items, group);
+      for (const item of items) this.reviewLists.set(item, group);
     }
     this.reviewLists.set(data.items, data);
     return data;
@@ -498,19 +498,17 @@ class PdfLocator {
           missing: source.getDifferences(pageIndexes).items.filter(item => item.missing),
           document: layout ? source.targetConnections(full).toSorted((a, b) => a.start - b.start) : []
         });
-        const ranges = data.document.filter(range => range.start < end && range.end > start);
-        const split = visibleOnly || marked || ranges.some((range, i) => {
+        let ranges = data.document.filter(range => range.start < end && range.end > start);
+        const split = start < end && (visibleOnly || marked || ranges.some((range, i) => {
           const next = ranges[i + 1];
           return next && (range.targetStart > next.targetStart || /\S/u.test(full.raw.slice(range.targetEnd, next.targetStart)));
-        });
-        if (split) {
-          const connections = ranges.length ? ranges : data.visible ??= source.pairs.filter(({ target }) => target === full || numbers.has(target));
-          if (connections.length && !connections.some(range => range.start <= start && range.end >= end)) {
-            fragments = [];
-            for (const range of connections.concat(data.missing)) {
-              const from = Math.max(start, range.sourceStart ?? range.start), to = Math.min(end, range.sourceEnd ?? range.end);
-              if (from < to) fragments.push(Object.assign(source.entry(from, to, marked), { originalEntry }));
-            }
+        }));
+        if (split && !ranges.length) ranges = data.visible ??= source.pairs.filter(({ target }) => target === full || numbers.has(target));
+        if (split && ranges.length && !ranges.some(range => range.start <= start && range.end >= end)) {
+          fragments = [];
+          for (const range of ranges.concat(data.missing)) {
+            const from = Math.max(start, range.sourceStart ?? range.start), to = Math.min(end, range.sourceEnd ?? range.end);
+            if (from < to) fragments.push(Object.assign(source.entry(from, to, marked), { originalEntry }));
           }
         }
       }
@@ -518,19 +516,19 @@ class PdfLocator {
         const absent = this.textEnabled && data?.missing.find(({ sourceStart, sourceEnd }) =>
           entry.start === entry.end ? entry.marked && entry.start >= sourceStart && entry.start <= sourceEnd
             : entry.start < sourceEnd && entry.end > sourceStart);
+        const start = absent?.sourceStart ?? entry.start, end = absent?.sourceEnd ?? entry.end;
         let index = full, hit;
         if (exact) { index = page; hit = pdfRange; }
-        else if (absent) hit = full && source.missingRange(full, absent.sourceStart, absent.sourceEnd, absent.comparison);
+        else if (absent) hit = full?.pages && source.missingRange(full, start, end, absent.comparison);
         else if (!source) hit = !visibleOnly && full?.search(entry);
         else for (const target of search) {
-          const found = target === full && (hit || visibleOnly) ? source.range(target, entry.start, entry.end, false, undefined, true)
-            : source.locate(target, entry, false, target.connections.get(source)?.scope, true, { visiblePage: target !== full });
+          const found = target !== full || hit || visibleOnly ? source.range(target, start, end, false, undefined, true)
+            : source.locate(full, entry, false, full.connections.get(source)?.scope, true);
           if (!found || hit && found.approximate) continue;
           hit = found; index = target;
           if (!hit.approximate) break;
         }
         if (!hit && !absent) { locations.push({ entry, targets: [], queries: source ? [] : [entry.text] }); continue; }
-        const start = absent?.sourceStart ?? entry.start, end = absent?.sourceEnd ?? entry.end;
         const span = source && { index: source, start, end };
         const counterpart = hit ? index.raw.slice(hit.start, hit.end) : '';
         const difference = absent ? { ...absent.comparison, missing: true } : entry.difference
@@ -557,8 +555,10 @@ class PdfLocator {
             text: fragment.text, before: fragment.before, after: fragment.after, ...(difference && span && { source: span }),
             ...((sourceRange || caret) && { index: source, start: sourceRange?.start ?? start, end: sourceRange?.end ?? end }) });
         }
-        locations.push({ entry, targets, ...(absent ? { queries: [] } : { approximate: hit.approximate }),
-          notice: (absent || entry.marked) && difference && { ...difference, source: span } });
+        const notice = absent && !targets.length && entry.start < entry.end
+          ? { missing: true, html: entry.text, pdf: '', source: { index: source, start: entry.start, end: entry.end } }
+          : (absent || entry.marked) && difference && { ...difference, source: span };
+        locations.push({ entry, targets, notice, ...(absent ? { queries: [] } : { approximate: hit.approximate }) });
       }
     }
     if (visibleOnly || full || locations.every(hit => hit.targets.length && !hit.approximate)) return locations;

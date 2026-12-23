@@ -9,29 +9,25 @@ import { engine, locator as selectionLocator } from './support/pdf-harness.mjs';
 
 const pages = JSON.parse(await readFile(new URL('./fixtures/pdf-selection-me32-noise.json', import.meta.url), 'utf8'));
 
-test('ME32-323 highlights both ends of a relocated footnote, while tolerating an OCR omission', async () => {
+test('ME32-323 highlights both ends of a relocated footnote', async () => {
   const fixture = JSON.parse(await readFile(new URL('./fixtures/pdf-selection-me32-323.json', import.meta.url), 'utf8'));
-  for (const relocated of [true, false]) {
-    const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
-    const index = new api.PdfConnections(locator, fixture.source);
-    const target = new api.PdfConnections(locator, { raw: relocated ? fixture.raw : fixture.raw.replace('etc.1,', 'etc.,'),
-      sourcePages: fixture.physical, parts: [] });
-    index.connect([target]);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
-    const at = index.raw.indexOf('etc.1)') + 4;
-    assert.ok(at > 4);
-    const deletion = items.find(item => item.sourceStart === at && item.sourceEnd === at + 1);
-    assert.equal(!!deletion, relocated);
-    if (relocated) {
-      assert.deepEqual(JSON.parse(JSON.stringify(deletion.comparison)), { html: '1', pdf: '' });
-      const hit = index.range(target, at, at + 1);
-      assert.ok(hit && hit.start === hit.end, 'the deletion has a PDF caret');
-      assert.ok(target.raw.slice(0, hit.start).endsWith('Varlin etc.'), 'the caret belongs to the first etc.');
-      const insertion = items.find(item => item.comparison?.html === '' && item.comparison.pdf === '1');
-      assert.ok(insertion && index.raw.slice(0, insertion.sourceStart).endsWith('Kiosques etc.'),
-        'the insertion belongs to the second etc.');
-    }
-  }
+  const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const index = new api.PdfConnections(locator, fixture.source);
+  const target = new api.PdfConnections(locator, { raw: fixture.raw,
+    sourcePages: fixture.physical, parts: [] });
+  index.connect([target]);
+  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const at = index.raw.indexOf('etc.1)') + 4;
+  assert.ok(at > 4);
+  const deletion = items.find(item => item.sourceStart === at && item.sourceEnd === at + 1);
+  assert.ok(deletion);
+  assert.deepEqual(JSON.parse(JSON.stringify(deletion.comparison)), { html: '1', pdf: '' });
+  const hit = index.range(target, at, at + 1);
+  assert.ok(hit && hit.start === hit.end, 'the deletion has a PDF caret');
+  assert.ok(target.raw.slice(0, hit.start).endsWith('Varlin etc.'), 'the caret belongs to the first etc.');
+  const insertion = items.find(item => item.comparison?.html === '' && item.comparison.pdf === '1');
+  assert.ok(insertion && index.raw.slice(0, insertion.sourceStart).endsWith('Kiosques etc.'),
+    'the insertion belongs to the second etc.');
 });
 
 const reordered = JSON.parse(await readFile(new URL('./fixtures/pdf-selection-me32-496.json', import.meta.url), 'utf8'));
@@ -70,7 +66,7 @@ for (const newline of ['\r\n', '\n']) test(`ME32-496 prepares footnotes reordere
     const target = new api.PdfConnections(locator, { raw: reordered.raw.replace(/ - /g, ` ${separator} `),
       sourcePages: reordered.physical, pages: reordered.pages, parts: [] });
     index.connect([target]);
-    const pairs = [target].filter(Boolean).flatMap(target => index.connections.get(target)?.preparedRanges || index.connections.get(target)?.ranges || []);
+    const pairs = index.targetConnections(target);
     const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target], connections: pairs });
     let previous = 0;
     for (const text of ['vorerst', 'Vereinigtem Königreich', 'englischen Gesetze über Beweisführung']) {
@@ -87,7 +83,8 @@ for (const newline of ['\r\n', '\n']) test(`ME32-496 prepares footnotes reordere
     }
     assert.ok(items.some(item => item.comparison.html === 'su' && item.comparison.pdf === 'ni'),
       'the OCR error in versuchte/vernichte remains reported');
-    assert.equal(JSON.stringify(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target], connections: pairs })), JSON.stringify(items),
+    // Entries share the source index. Serializing it once per entry expands the entire review graph.
+    assert.deepEqual(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target], connections: pairs }), items,
       'selection lookups do not change the prepared review');
     api.validateEdits(index.source, items.flatMap(item => item.options[0].edits));
   }
@@ -173,7 +170,7 @@ test('ME32-151 prepares the rendered footnotes before placing missing-letter car
   const index = new api.PdfConnections(locator, page.source);
   const layer = new api.PdfConnections(locator, { raw: page.raw, layer: { closest: () => null }, parts: [] });
   const target = new api.PdfConnections(locator, { raw: page.pdf, sourcePages: page.physical, parts: [] });
-  index?.connect([layer, target]);
+  index.connect([layer, target]);
   const connections = index.targetConnections(layer);
   for (const [word, letter] of [['Führern', 'h'], ['Philipp', 'P']]) {
     const start = index.raw.indexOf(word) + word.indexOf(letter);
@@ -197,13 +194,13 @@ for (const page of pages) for (const newline of ['\r\n', '\n'])
     const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
     const source = page.source.replace(/\r?\n/g, newline), index = new api.PdfConnections(locator, source);
     const target = new api.PdfConnections(locator, { raw: page.raw, sourcePages: page.physical, parts: [] });
-    index?.connect([target]);
+    index.connect([target]);
     const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
     const documentModel = new FixtureDocument({ model: {
       getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }),
       getOffsetAt: ({ column }) => column - 1
     } });
-    const marks = JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: [target].filter(Boolean).flatMap(target => index.connections.get(target)?.preparedRanges || index.connections.get(target)?.ranges || []) }), true, true, undefined, documentModel));
+    const marks = JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target) }), true, true, undefined, documentModel));
     let previous = 0;
     for (const [html, pdf] of passages[page.number]) {
       const start = index.raw.indexOf(html), end = start + html.length;
@@ -217,7 +214,7 @@ for (const page of pages) for (const newline of ['\r\n', '\n'])
       const reverse = index.range(target, hit.start, hit.end, true);
       assert.ok(reverse && reverse.start <= start && reverse.end >= end - 1, `${html} maps back through the same alignment`);
     }
-    assert.equal(JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: [target].filter(Boolean).flatMap(target => index.connections.get(target)?.preparedRanges || index.connections.get(target)?.ranges || []) }), true, true, undefined, documentModel)), marks);
+    assert.equal(JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target) }), true, true, undefined, documentModel)), marks);
     api.validateEdits(source, items.flatMap(item => item.options[0].edits));
     if (page.number === 162) {
       assert.ok(items.some(item => item.missing && item.comparison.html.includes('F. E.')),

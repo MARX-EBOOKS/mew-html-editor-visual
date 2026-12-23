@@ -18,5 +18,5 @@ test('file comparison uses its bounded PDF cache even when a volume cache is war
   const source = new FixtureConnections(diff, '<p>Independent passage for page 2 with enough context for a unique source match.</p>');
   source.connect([page], pdf);
   assert.equal(source.prepared.full, page, 'page preparation uses only the corresponding file range');
-  assert.equal(source.byTarget.has(volume), false, 'whole-volume mappings cannot enter the file comparison');
+  assert.equal(source.connections.has(volume), false, 'whole-volume mappings cannot enter the file comparison');
 });

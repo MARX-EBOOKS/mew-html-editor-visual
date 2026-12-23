@@ -297,7 +297,7 @@
     return { configure, refresh, scheduleRefresh, filter, setActive, collapse, reveal, creationDirectory };
   })();
 
-  async function mountTagPanel(source, onTag, onNavigate) {
+  function mountTagPanel(source, onTag, onNavigate, settings, saveSettings) {
     layout.bindMenu(source.editor);
     window.MewTagPanel.renderTools(byId('tagBar'), onTag, onNavigate);
     const readerLinked = new URLSearchParams(location.search).has('readerSession');
@@ -314,20 +314,15 @@
         source.setScale(scale);
       },
       onScaleChange(patch) {
-        if (settingsLoaded) fetch('/api/reader/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => notify(t`无法保存缩放设置`, true));
+        if (settingsLoaded) saveSettings(patch);
       },
       editorSelector: '#monacoEditor'
     });
     tagPanel.bindMenu(source.editor);
-    if (readerLinked) {
-      try {
-        const response = await fetch('/api/reader/settings');
-        if (!response.ok) throw new Error(t`无法读取缩放设置`);
-        const settings = await response.json();
-        tagPanel.restoreScales(settings);
-        settingsLoaded = true;
-      } catch { notify(t`无法读取缩放设置`, true); }
-    }
+    if (readerLinked && settings) {
+      tagPanel.restoreScales(settings);
+      settingsLoaded = true;
+    } else if (readerLinked) notify(t`无法读取缩放设置`, true);
   }
 
   function editorScale() {

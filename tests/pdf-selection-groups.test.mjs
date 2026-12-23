@@ -242,7 +242,7 @@ test('native Hover includes a selected multi-diff passage outside the original q
   let hover;
   fixture.editor.showReviewHover = (range, value) => { hover = value; };
   const source = await readFile(new URL('../mew-html-reader-vscode/pdfdiff/replacement-review.js', import.meta.url), 'utf8');
-  const scope = {};
+  const scope = { t: String.raw };
   runInNewContext(source.slice(source.indexOf('  function hoverContent('), source.indexOf('  function comparison(')), scope);
   scope.showHover(fixture.provider, fixture.context, item, data.items);
   assert.equal(hover.length, 1);
@@ -275,16 +275,14 @@ for (const edge of ['start', 'end']) test(`an insertion on the selected ${edge} 
   assert.equal(fixture.source, cases.map(({ text }, at) => `<p>${at < 2 ? text.replace('Root', replacement) : text}</p>`).join(''));
 });
 
-test('indexed queries preserve collapsed insertions alongside overlapping missing text', () => {
-  const fixture = selectionFixture([{ text: 'abcdef', pdf: 'abcdef' }]);
-  const text = [{ sourceStart: 2, sourceEnd: 5 }, { sourceStart: 2, sourceEnd: 2 }, { sourceStart: 6, sourceEnd: 8 }];
-  fixture.index.prepared.differences = null;
-  fixture.index.candidates = () => text;
-  fixture.index.getDifferences();
-  assert.deepEqual(Array.from(fixture.index.differencesIn(3, 4)), [text[0]]);
-  assert.deepEqual(Array.from(fixture.index.differencesIn(2, 2)), [text[1]]);
-  assert.deepEqual(Array.from(fixture.index.differencesIn(2, 5)), [text[0], text[1]]);
-  assert.deepEqual(Array.from(fixture.index.differencesIn(5, 6)), []);
+test('review focus includes a collapsed insertion next to a changed word', () => {
+  const { locator } = selectionFixture([{ text: 'abcdef', pdf: 'abcdef' }]);
+  const text = [{ sourceStart: 2, sourceEnd: 5 }, { sourceStart: 2, sourceEnd: 2 }];
+  const overlaps = (start, end) => text.filter(item => locator.overlapsDifference(item, start, end));
+  assert.deepEqual(overlaps(3, 4), [text[0]]);
+  assert.deepEqual(overlaps(2, 2), [text[1]]);
+  assert.deepEqual(overlaps(2, 5), text);
+  assert.deepEqual(overlaps(5, 6), []);
 });
 
 test('a cold PDF selection maps its scope without preparing replacement edits', () => {

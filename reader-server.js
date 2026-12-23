@@ -49,6 +49,12 @@ function findDefaultConfig() {
 
 let CONFIG_FILE = findDefaultConfig();
 const PORT = Number(valueOf(["-p", "--port"]) || process.env.PORT || 49100);
+const HOST = valueOf(["--host"]) || process.env.HOST || undefined;
+
+function readerUrl(port, host) {
+  if (!host || host === "0.0.0.0" || host === "::") host = "localhost";
+  return `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
@@ -85,6 +91,7 @@ function readerSettings(value = {}) {
     invert: Boolean(value.invert),
     horizontal: Boolean(value.horizontal),
     splitView: value.splitView === true,
+    dark: typeof value.dark === "boolean" ? value.dark : null,
     scale: typeof value.scale === "string" && value.scale.length <= 32 ? value.scale : "page-width",
     editorScale: typeof value.editorScale === "number" && Number.isFinite(value.editorScale) ? Math.max(.8, Math.min(1.6, value.editorScale)) : 1,
     tagScale: typeof value.tagScale === "number" && Number.isFinite(value.tagScale) ? Math.max(.8, Math.min(1.6, value.tagScale)) : 1,
@@ -106,7 +113,7 @@ async function loadReaderSettings() {
 
 function claimConfig() {
   const lockFile = `${CONFIG_FILE}.lock`;
-  const owner = JSON.stringify({ pid: process.pid, port: PORT });
+  const owner = JSON.stringify({ pid: process.pid, port: PORT, host: HOST });
   while (true) {
     let descriptor;
     try { descriptor = openSync(lockFile, "wx"); }
@@ -120,7 +127,7 @@ function claimConfig() {
           if (error.code === "ESRCH") { unlinkSync(lockFile); continue; }
         }
       }
-      throw new Error(`同一个 config 已经打开过了，无需重复启动：${CONFIG_FILE}\n请使用已有实例：${previous?.port ? `http://localhost:${previous.port}` : "（实例正在启动或占用记录无法读取）"}`);
+      throw new Error(`同一个 config 已经打开过了，无需重复启动：${CONFIG_FILE}\n请使用已有实例：${previous?.port ? readerUrl(previous.port, previous.host) : "（实例正在启动或占用记录无法读取）"}`);
     }
     try { writeFileSync(descriptor, owner); }
     finally { closeSync(descriptor); }
@@ -595,8 +602,8 @@ http.createServer(async (req, res) => {
   } catch (error) {
     return reply(res, 400, { error: error.message });
   }
-}).listen(PORT, () => {
+}).listen(PORT, HOST, () => {
   console.log(`配置：${CONFIG_FILE}`);
   console.log(`编辑根：${library.editorRoot || "（无）"}`);
-  console.log(`阅读器：http://localhost:${PORT}（${library.volumes.length} 卷）`);
+  console.log(`阅读器：${readerUrl(PORT, HOST)}（${library.volumes.length} 卷）`);
 });

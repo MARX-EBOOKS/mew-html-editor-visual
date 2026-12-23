@@ -105,6 +105,10 @@
     });
   }
 
+  function saveSettings(patch) {
+    fetch("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch), keepalive: true }).catch(() => {});
+  }
+
   function setTheme(dark) {
     body.classList.toggle("dark", dark);
     localStorage.setItem("readerDark", dark ? "1" : "0");
@@ -339,7 +343,7 @@
   }
   function savePdfSettings() {
     localStorage.setItem(PDF_SETTINGS_KEY, JSON.stringify(pdfSettings));
-    clearTimeout(pdfWriteTimer); pdfWriteTimer = setTimeout(() => fetch("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(pdfSettings) }).catch(() => {}), 350);
+    clearTimeout(pdfWriteTimer); pdfWriteTimer = setTimeout(() => saveSettings(pdfSettings), 350);
   }
   function changePdfSettings(patch) { pdfSettings = normalizedPdfSettings({ ...pdfSettings, ...patch }); applyPdfSettings(); savePdfSettings(); }
   function setPdfStatus(message = "") { const node = frameId("missing"); if (!node) return; node.hidden = !message; if (message) node.textContent = message; }
@@ -678,7 +682,14 @@
         handlers.page(link.dataset.page);
       }
     });
-    bind("darkBtn", "click", () => setTheme(!body.classList.contains("dark")));
+    settingsReady.then(settings => {
+      setTheme(settings.dark ?? (localStorage.getItem("readerDark") === "1"));
+      bind("darkBtn", "click", () => {
+        const dark = !body.classList.contains("dark");
+        setTheme(dark);
+        saveSettings({ dark });
+      });
+    });
     document.addEventListener("keydown", handlers.keyDown);
     window.addEventListener("beforeunload", handlers.beforeUnload);
   }
@@ -780,7 +791,7 @@ const tagPanel = window.MewTagPanel?.mount({
   footerSelector: ".page-footer",
   setEditorScale,
   onScaleChange: patch => {
-    if (panelSettingsLoaded) fetch("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) }).catch(() => {});
+    if (panelSettingsLoaded) saveSettings(patch);
   },
   editorSelector: "#sourcePane,#monacoEditor,#visualEditor",
   handlePdfScaleShortcut

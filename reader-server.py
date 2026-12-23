@@ -77,6 +77,7 @@ def settings(value=None):
                 ink=color('ink', '#000000'), invert=bool(value.get('invert')),
                 horizontal=bool(value.get('horizontal')),
                 splitView=value.get('splitView') is True,
+                dark=value.get('dark') if isinstance(value.get('dark'), bool) else None,
                 scale=scale if isinstance(scale, str) and len(scale) <= 32 else 'page-width',
                 editorScale=max(.8, min(1.6, value['editorScale'])) if finite(value.get('editorScale')) else 1,
                 tagScale=max(.8, min(1.6, value['tagScale'])) if finite(value.get('tagScale')) else 1,
@@ -100,9 +101,17 @@ def load_settings(config_file=None):
     return settings(value)
 
 
-def claim_config(config_file, port):
+def reader_url(port, host=None):
+    if not host or host in ('0.0.0.0', '::'):
+        host = 'localhost'
+    if ':' in host:
+        host = f'[{host}]'
+    return f'http://{host}:{port}'
+
+
+def claim_config(config_file, port, host=None):
     lock_file = Path(str(config_file.resolve()) + '.lock')
-    owner = dict(pid=os.getpid(), port=port)
+    owner = dict(pid=os.getpid(), port=port, host=host)
     while True:
         try:
             with lock_file.open('x', encoding='utf-8') as target:
@@ -137,7 +146,7 @@ def claim_config(config_file, port):
                 if not alive:
                     lock_file.unlink(missing_ok=True)
                     continue
-                address = f"http://localhost:{previous.get('port', '?')}"
+                address = reader_url(previous.get('port', '?'), previous.get('host'))
             except (OSError, ValueError, KeyError, TypeError):
                 address = '（实例正在启动或占用记录无法读取）'
             raise ValueError(f'同一个 config 已经打开过了，无需重复启动：{config_file}\n请使用已有实例：{address}')
@@ -500,6 +509,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-c', '--config', type=Path)
     parser.add_argument('-p', '--port', type=int, default=int(os.environ.get('PORT', 49100)))
+    parser.add_argument('--host', default=os.environ.get('HOST') or '127.0.0.1',
+                        help='bind to this hostname or IP address (default: HOST or 127.0.0.1)')
     parser.add_argument('--lang', default=os.environ.get('MEW_LANG'))
     parser.add_argument('--legacy', action='store_true')
     args = parser.parse_args()
@@ -511,10 +522,10 @@ def main():
     if not library.volumes:
         parser.exit(1, f'配置 {config} 没有扫描到任何卷。请检查 htmlRoot 与 pagePattern。\n')
     try:
-        release_config = claim_config(library.config_file, args.port)
+        release_config = claim_config(library.config_file, args.port, args.host)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
-    server = uvicorn.Server(uvicorn.Config(create_app(library, args.legacy, args.lang), host='0.0.0.0', port=args.port))
+    server = uvicorn.Server(uvicorn.Config(create_app(library, args.legacy, args.lang), host=args.host, port=args.port))
     handle_exit = server.handle_exit
     # Ctrl+C must not wait for open SSE connections or background work.
     def exit_server(sig, frame):
@@ -528,7 +539,7 @@ def main():
             sys.stdin.buffer.read()
             server.should_exit = True
         threading.Thread(target=launcher_closed, daemon=True).start()
-    print(f'配置：{config}\n编辑根：{library.editor_root or "（无）"}\n阅读器：http://localhost:{args.port}（{len(library.volumes)} 卷）', flush=True)
+    print(f'配置：{config}\n编辑根：{library.editor_root or "（无）"}\n阅读器：{reader_url(args.port, args.host)}（{len(library.volumes)} 卷）', flush=True)
     try:
         server.run()
     finally:

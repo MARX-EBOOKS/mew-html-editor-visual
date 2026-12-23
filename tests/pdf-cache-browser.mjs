@@ -50,12 +50,12 @@ try {
     // Neither document comparison nor format indexing may reopen/extract PDF pages.
     pdf.getPage = () => { throw new Error('Unexpected PDF extraction'); };
     const source = new window.PdfSelectionDiff.PdfConnections(locator, '<p>Normal surrounding text for stable alignment.</p><p>Italic passage with enough letters.</p><p>Bold passage with enough letters.</p><p>Another WRONG reading here.</p>');
-    source?.connect([index], pdf);
+    source.connect([index], pdf);
     await locator.indexFonts(pdf, source);
-    const connections = (source.byTarget.get(index) || []).map(connection => [connection, index]);
+    const connections = source.targetConnections(index);
     const canonical = new window.PdfSelectionDiff.PdfConnections(locator, '<p>Normal surrounding text for stable alignment.</p><p><em>Italic passage with enough letters.</em></p><p><strong>Bold passage with enough letters.</strong></p><p>Another correct reading here.</p>');
     canonical?.connect([index], pdf);
-    const canonicalFormats = window.PdfReviewProvider.locator.cacheReview({ index: canonical, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: (canonical.byTarget.get(index) || []).map(connection => [connection, index]) }).items;
+    const canonicalFormats = window.PdfReviewProvider.locator.cacheReview({ index: canonical, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: canonical.targetConnections(index) }).items;
     return { url: pdf.ocrTextUrl, raw: index.raw,
       canonicalFormats: canonicalFormats.length,
       runs: index.fontRuns(),

@@ -9,6 +9,181 @@ const item = (str, x, baseline, height = 7.5, width = str.length * 4) => ({
 const superscript = (str, x, baseline) => item(str, x, baseline, 4.875, 2.413125);
 const space = (x, baseline, width = 3) => item(' ', x, baseline, 0, width);
 
+test('ME33-156 keeps raised numbers and zero-height spaces in reading order', async () => {
+  const y = 89.04, raised = 92.438;
+  const items = [
+    ...Array.from({ length: 40 }, (_, i) => item('Text', 44, 590 - i * 12, 9.5)),
+    superscript('1', 44, 90.728), space(46, 90.728), item('nächsten', 50, y), space(70, y),
+    item('Montag', 78, y), space(97, y), item('-', 104, y), space(106, y),
+    superscript('2', 110, raised), space(113, raised), item('gerade -', 116, y), space(141, y),
+    superscript('3', 144, raised), space(147, raised), item('ganz entschieden -', 149, y), space(208, y),
+    superscript('4', 210, raised), space(212, raised), item('allen Ernstes -', 215, y), space(261, y),
+    superscript('5', 263, raised), space(266, raised), item('so in der maschinen-', 269, y),
+    item('geschriebenen Abschrift', 44, 79.68)
+  ];
+  const { raw, parts } = await api.readPageText({ getTextContent: () => ({ items }) });
+  assert.equal(raw.slice(raw.indexOf('1')).replace(/ +/g, ' '), '1 nächsten Montag - 2 gerade - 3 ganz entschieden - 4 allen Ernstes - 5 so in der maschinen-\ngeschriebenen Abschrift');
+  for (const { item, start, end } of parts) assert.equal(raw.slice(start, end), item.str);
+});
+
+test('ME33 PDF 347 keeps the raised fragment separate from the line below', async () => {
+  const items = [item('w', 48, 193.44), item('pas .', 34.8, 188.4, 9.7)];
+  const { raw } = await api.readPageText({ getTextContent: () => ({ items }) });
+  assert.equal(raw, 'w\npas .');
+});
+
+test('ME33-332 extends an anchor inside ß back to a split OCR label', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'Und in dieser Weise wächst überall eine politische Bewegung hervor.\n';
+  const note = 'Gruß und Brüderlichkeit', next = 'Bemerkungen zur politischen Bewegung';
+  const source = new api.PdfConnections(locator, body + '(14) ' + note + '\n(15) ' + next);
+  const raw = body + '1 1 ' + note + ' - 1 5 ' + next;
+  const page = new api.PdfConnections(locator, { raw, sourcePages: [368],
+    pages: [{ start: 0, end: raw.length, breaks: [body.length], parts: [] }] });
+  const { items } = source.getDifferences([page]);
+  assert.ok(!items.some(item => item.missing));
+  assert.ok(items.some(({ comparison }) => comparison.html === '4' && comparison.pdf === '1'));
+  const start = source.raw.indexOf(note), end = start + note.length;
+  const hit = source.range(page, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), note);
+  const back = source.range(page, hit.start, hit.end, true);
+  assert.deepEqual([back.start, back.end], [start, end]);
+});
+
+const longInsertion = 'extra'.repeat(60);
+for (const extra of ['1231', 'abcd', '****', '[23]', 'additional text longer than the previous fragment limit', longInsertion])
+for (const leading of [true, false]) test(`ME33-027 keeps the ${leading ? 'first' : 'last'} word aligned around ${extra === longInsertion ? 'a long insertion' : extra}`, () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const name = 'W[illiams]', rest = 'have declared „they should seize upon these first spoils of war';
+  const html = leading ? name + '<a id="A23"></a> ' + rest : rest + ' ' + name;
+  const source = new api.PdfConnections(locator, '<p>' + html + '</p>');
+  const raw = leading ? name + extra + ' ' + rest : rest + ' ' + extra + name;
+  const page = new api.PdfConnections(locator, { raw, sourcePages: [59], parts: [],
+    pages: [{ start: 0, end: raw.length, breaks: [0] }] });
+  source.connect([page]);
+  const start = source.raw.indexOf(name);
+  assert.equal(source.missingRange(page, start, start + name.length), null);
+  const hit = source.range(page, start, start + name.length);
+  // Forward selection includes insertions touching the end of the selected text.
+  assert.equal(raw.slice(hit.start, hit.end), leading ? name + extra : extra + name);
+  const at = raw.indexOf(name);
+  const reverse = source.range(page, at, at + name.length, true);
+  assert.equal(source.raw.slice(reverse.start, reverse.end), name);
+  const items = source.candidates([page]);
+  assert.equal(items.length, 1);
+  const { comparison, pdfRange } = items[0];
+  assert.deepEqual([comparison.html, comparison.pdf], ['', extra]);
+  assert.equal(raw.slice(pdfRange.start, pdfRange.end), extra);
+});
+
+test('a short note needs an unambiguous free span, independent of its label', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const main = 'Hier beginnt der erste vollständige Absatz.';
+  for (const [notes, expected] of [[['‡ ab'], 'ab'], [['‡ ab', 'Q ab'], null], [['‡ abc'], null]]) {
+    const source = new api.PdfConnections(locator, main + '\n* ab');
+    const raw = [main, ...notes].join('\n');
+    const target = new api.PdfConnections(locator, { raw, sourcePages: [1],
+      pages: [{ start: 0, end: raw.length, breaks: [main.length + 1] }] });
+    source.connect([target]);
+    const start = source.raw.indexOf('ab'), hit = source.range(target, start, start + 2);
+    assert.equal(hit && raw.slice(hit.start, hit.end), expected, notes.join(', '));
+  }
+});
+
+test('unmapped passages retry selection search without reusing occupied PDF text', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const left = 'Der erste Absatz endet mit diesem Satz.\n', note = '1 soweit';
+  const right = '\nDer nächste Absatz enthält einen Fehler.';
+  const extra = ' Additional PDF text separating the note from the next paragraph.';
+  for (const [prefix, suffix, missing] of [['', right, false], ['', '', false], [left + note + '\n', right, true]]) {
+    const source = new api.PdfConnections(locator, prefix + left + note + suffix);
+    const raw = prefix + left + (missing ? '' : note) + extra + right;
+    const start = prefix.length + left.length, end = start + note.length;
+    const page = new api.PdfConnections(locator, { raw, sourcePages: [1], parts: [],
+      pages: [{ start: 0, end: raw.length, breaks: [left.length, missing ? start : end] }] });
+    const selected = page.search(source.entry(start, end));
+    assert.equal(selected.start, left.length);
+    source.connect([page]);
+    if (missing) {
+      assert.ok(!source.pairs.some(pair => pair.start <= start && pair.end >= end));
+      assert.ok(source.missingRange(page, start, end));
+    } else {
+      const hit = source.range(page, start, end);
+      assert.deepEqual([hit.start, hit.end], [selected.start, selected.end]);
+      assert.equal(source.missingRange(page, start, end), null);
+    }
+  }
+});
+
+test('ME33-014 maps the first note before a later anchor on the same PDF line', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'Jedenfalls ist nichts in den Weg gekommen.\nSalut.\nDein\nK.M.\n';
+  const notes = ['1 soweit', '2 „Über den Krieg – I“', '3 nebenbei bemerkt', '4 Bedingungen',
+    '5 meinem ersten Brief an ihn', '6 Verabschiedung', '7 fortzufahren', '8 Hauswirt', '9 Besitz'];
+  const source = new api.PdfConnections(locator, body + notes.map(note => `<p>${note}</p>`).join('\n'));
+  const raw = body + notes.join(' - ').replace(' – I“', '-1"');
+  const page = new api.PdfConnections(locator, { raw, sourcePages: [46], parts: [],
+    pages: [{ start: 0, end: raw.length, breaks: [body.length] }] });
+  source.connect([page]);
+  const start = source.raw.indexOf(notes[0]), end = start + notes[0].length;
+  assert.equal(source.missingRange(page, start, end), null);
+  const hit = source.range(page, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), notes[0]);
+  const reverse = source.range(page, hit.start, hit.end, true);
+  assert.equal(source.raw.slice(reverse.start, reverse.end), notes[0]);
+});
+
+test('ME33-036 keeps character edits in a note sharing its PDF line with Smith', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const main = 'ich warte noch ein paar Tage, bis ich dem Kerl7 schreibe.';
+  const note = '6 siehe vorl. Band, S. 14 und 17', ocr = "' «iehe vorl. Band\", S. 14 und 17";
+  const source = new api.PdfConnections(locator, [main, note, '7 Smith'].join('\n'));
+  const raw = main + '\n' + ocr + " - ' Smith\n";
+  const page = new api.PdfConnections(locator, { raw, sourcePages: [68], parts: [],
+    pages: [{ start: 0, end: raw.length, breaks: [main.length + 1] }] });
+  const { items } = source.getDifferences([page]);
+  assert.ok(!items.some(item => item.missing));
+  for (const [html, pdf] of [[note, ocr], ['siehe', '«iehe'], ['Smith', 'Smith']]) {
+    const start = source.raw.indexOf(html), end = start + html.length, hit = source.range(page, start, end);
+    assert.equal(raw.slice(hit?.start, hit?.end), pdf);
+    const back = source.range(page, hit.start, hit.end, true);
+    assert.deepEqual([back?.start, back?.end], [start, end]);
+  }
+  assert.ok(items.some(({ comparison }) => comparison.html === 's' && comparison.pdf === '«'));
+  assert.ok(items.some(({ comparison }) => comparison.html === '' && comparison.pdf === '"'));
+});
+
+test('a changed word can align without an exact word, but tied or unrelated readings stay missing', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const main = 'Hier beginnt der erste vollständige Absatz.\n';
+  for (const [reading, missing] of [['‡ Lescn', false], ['‡ Lescn\nQ Lescn', true], ['‡ Haus', true]]) {
+    const source = new api.PdfConnections(locator, main + '* Lesen'), raw = main + reading;
+    const page = new api.PdfConnections(locator, { raw, sourcePages: [1], parts: [],
+      pages: [{ start: 0, end: raw.length, breaks: [main.length] }] });
+    const { items } = source.getDifferences([page]);
+    assert.equal(items.some(item => item.missing), missing, reading);
+    if (!missing) assert.ok(items.some(({ comparison }) => comparison.html === 'e' && comparison.pdf === 'c'));
+  }
+});
+
+test('ME33-006 keeps footnote 16 aligned after a wrapped footnote with an OCR number error', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const source = new api.PdfConnections(locator,
+    '12 Gebrauchswert, daher\n13 Nicolas Léon Thiéblin\n14 in einer Droschke\n15 soweit\n16 etwas\n17 obendrein');
+  const raw = '12 Gebrauchswert, daher - 13 Nicolas Leon Thieblin - 1 4 in einer Dr-osehke - 1 6 so-\nweit - 16 etwas - 1 7 obendrein';
+  const page = new api.PdfConnections(locator, { raw, sourcePages: [38], parts: [],
+    pages: [{ start: 0, end: raw.length, breaks: [0] }] });
+  source.connect([page]);
+  for (const [html, pdf] of [['Léon Thiéblin', 'Leon Thieblin'], ['Droschke', 'Dr-osehke'],
+    ['soweit', 'so-\nweit'], ['16 etwas', '16 etwas'], ['etwas', 'etwas']]) {
+    const at = source.raw.indexOf(html), end = at + html.length;
+    assert.equal(source.missingRange(page, at, end), null, html);
+    const hit = source.range(page, at, end);
+    assert.equal(raw.slice(hit?.start, hit?.end), pdf, html);
+    if (html === pdf) assert.equal(hit.approximate, false);
+  }
+});
+
 test('a cross-page PDF selection uses the connection prepared for OCR review', async () => {
   const numbers = [1, 2];
   const text = ['Der erste Absatz endet mit diesem Satz.', 'Der nächste Absatz enthält einen Fehier.'];

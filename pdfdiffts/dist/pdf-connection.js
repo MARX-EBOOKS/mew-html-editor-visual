@@ -115,7 +115,7 @@ function connectionBounds(ranges, reverse = false) {
 function* connectionGaps(ordered, at, end = at, reverse = false) {
   const [start, stop] = reverse ? reverseRangeKeys : forwardRangeKeys;
   for (const next of ordered) {
-    if (at < next[start]) yield [at, next[start], next];
+    if (at < next[start]) yield [at, next[start]];
     at = Math.max(at, next[stop]);
   }
   if (at < end) yield [at, end];
@@ -344,7 +344,7 @@ class PdfConnections extends SourceText {
       pdfStop += begin;
       const pdfLine = lineStart(page.raw, pdf.starts[pdfStart]);
       const pdfLead = Math.max(begin, lowerBound(pdf.starts, pdfLine));
-      const htmlLead = pdfStart > pdfLead && pdfStart - pdfLead <= 32
+      const htmlLead = !blocks && pdfStart > pdfLead && pdfStart - pdfLead <= 32
         ? lowerBound(html.starts, lineStart(this.raw, html.starts[htmlStart])) : htmlStart;
       const lead = htmlStart - htmlLead <= 32 ? html.text.slice(htmlLead, htmlStart) : '';
       if ((/\p{L}/u.test(lead) || /\p{N}/u.test(lead) && !/\p{L}/u.test(pdf.text.slice(pdfLead, pdfStart)))
@@ -361,19 +361,30 @@ class PdfConnections extends SourceText {
       for (const leading of blocks ? [true, false] : noConnections) {
         const edge = leading ? Math.max(blockStart, pdfLine) : blockEnd;
         const lineEnd = leading ? -1 : page.raw.indexOf('\n', targetEnd), bound = lineEnd < 0 ? edge : Math.min(lineEnd, edge);
-        const fragment = leading ? significantText(page.raw.slice(bound, targetStart))
-          : bound - targetEnd <= 48 ? letters(page.raw.slice(targetEnd, bound)) : null;
+        // An exact outer edge and the inner anchor bound an insertion of any length.
+        const newline = leading ? lineStart(this.raw, start) : this.raw.indexOf('\n', end);
+        const outer = newline < 0 ? this.raw.length : newline;
+        const margin = leading ? this.raw.slice(outer, start) : this.raw.slice(end, outer).trimEnd();
+        const gap = leading ? page.raw.slice(bound, targetStart) : page.raw.slice(targetEnd, bound);
+        const occupied = leading && previous && (outer < previous.end || bound < previous.targetEnd);
+        if (!occupied && /[\p{L}\p{N}]/u.test(margin) && (leading ? gap.startsWith(margin) : gap.trimEnd().endsWith(margin))) {
+          if (leading) [start, targetStart] = [outer, bound];
+          else [end, targetEnd] = [end + margin.length, bound];
+          continue;
+        }
+        const fragment = leading ? significantText(pdf.text.slice(pdfLead, pdfStart))
+          : bound - targetEnd <= 48 ? letters(gap) : null;
         if (fragment === null || leading && (!fragment || fragment.length > 32)) continue;
         const first = leading ? Math.max(0, htmlStart - fragment.length - 8) : end;
         const stop = leading ? htmlStart : Math.min(this.raw.length, end + 49);
         let limit = Math.max(Number(leading), Math.floor(fragment.length / 4));
         for (const { index } of (leading ? html.text : this.raw).slice(first, stop).matchAll(leading ? /./gs : /\s+|$/gu)) {
           const at = first + index;
-          if (leading ? Math.abs(stop - at - fragment.length) > 4 && html.text[at] !== ' '
+          if (leading ? html.text[at] === ' '
             : !(at < stop || at === this.raw.length))
             continue;
           const text = leading ? significantText(html.text.slice(at, stop)) : letters(this.raw.slice(first, at));
-          const { distance } = textDiff(text, fragment, false, limit);
+          const distance = textDiff(text, fragment, false, limit).distance;
           if (distance > limit) continue;
           if (leading)
             [start, targetStart] = [html.starts[at], bound];
@@ -421,17 +432,14 @@ class PdfConnections extends SourceText {
     return this.#prepareTarget(state, ranges, ranges.length && (!scope || blocks) ? connectionBounds(ranges) : scope || null);
   }
   #recoverPageGaps(page, pages, sourceBegin) {
-    const sourceGaps = () => connectionGaps(this.targetConnections(page, false).toSorted(sourceStartOrder), 0, this.raw.length);
-    const gaps = [...sourceGaps()];
-    let recovered = false;
-    for (const [from, end, next] of gaps) {
-      const start = Math.max(from, sourceBegin);
-      if (!next || end <= start || end - start > 32) continue;
-      const hit = page.search({
-        text: this.raw.slice(start, end), before: '',
-        after: this.raw.slice(end, Math.min(next.end, end + 24))
-      }, { start: Math.max(0, next.targetStart - (end - start) - 32), end: next.targetEnd });
-      if (hit && hit.end <= next.targetStart && this.remember(start, end, page, hit)) recovered = true;
+    const pairs = this.targetConnections(page, false).toSorted(sourceStartOrder), gaps = [];
+    for (const [start, end] of connectionGaps(pairs, sourceBegin, this.raw.length)) {
+      const entry = this.entry(start, end, false);
+      if (!significantText(entry.text)) continue;
+      const hit = page.search(entry);
+      if (hit && hit.start < hit.end && !this.targetConnections(page, false).some(pair => overlaps(pair, hit.start, hit.end, reverseRangeKeys))
+        && this.remember(start, end, page, hit)) continue;
+      gaps.push([start, end]);
     }
     const byTarget = pages && gaps.length && this.targetConnections(page, false).toSorted((a, b) => a.targetStart - b.targetStart);
     if (!byTarget?.length) return;
@@ -455,14 +463,14 @@ class PdfConnections extends SourceText {
     }
     if (!stops.length) return;
     const lines = /\S[^\r\n]*/gu, proposed = [];
-    for (const [from, to] of recovered ? sourceGaps() : gaps) {
+    for (const [from, to] of gaps) {
       lines.lastIndex = Math.max(scanned, lineStart(this.raw, from));
       for (let line; (line = lines.exec(this.raw)) && line.index < to; scanned = lines.lastIndex) {
         const text = line[0].trimEnd(), end = line.index + text.length, space = text.search(/\s/u);
         if (line.index < from || end > to) continue;
         for (const bodyStart of space > 0 ? [line.index, line.index + space] : [line.index]) {
           const needle = normalized(this.raw.slice(bodyStart, end)).text.replace(/[\s\-\u00ad\u2010\u2011]/gu, '');
-          if (needle.length < 8 || !/\p{L}.*\p{L}.*\p{L}/u.test(needle)) continue;
+          if (bodyStart > line.index && needle.length < 8 || !/\p{L}.*\p{L}.*\p{L}/u.test(needle)) continue;
           const startsWithLetter = /^\p{L}/u.test(needle);
           let hit, best = Math.min(3, Math.floor(needle.length / 4));
           for (const stop of stops) {
@@ -739,8 +747,13 @@ class PdfConnections extends SourceText {
         first ??= start;
         last = end;
       }
-      review: for (const part of diff.reviewRanges) {
-        const { html, pdf } = part, left = number.exec(html), right = number.exec(pdf), digits = left && right;
+      const reviewRanges = diff.reviewRanges;
+      review: for (let i = 0; i < reviewRanges.length; i++) {
+        const part = reviewRanges[i], { html } = part;
+        // One insertion can span several words at the same HTML offset.
+        while (!html && reviewRanges[i + 1]?.end === part.start) i++;
+        const pdf = part === reviewRanges[i] ? part.pdf : diff.pdf.slice(part.targetStart, reviewRanges[i].targetEnd);
+        const left = number.exec(html), right = number.exec(pdf), digits = left && right;
         const from = connection.start + part.start + (digits ? html.indexOf(left[1]) : 0);
         const end = from + (digits ? left[1] : html).length;
         const outside = base !== null && (first === undefined || part.end <= first || part.start >= last);

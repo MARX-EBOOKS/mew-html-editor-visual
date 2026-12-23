@@ -41,7 +41,7 @@ for (const scope of ['shared', 'copied']) for (const [name, edit, reuse, pdfUpda
     if (pdfUpdate === 'version') { target.parts[0].font.italic = true; target.fontVersion++; }
     if (pdfUpdate === 'parts') target.parts = target.parts.map(part => ({ ...part, font: { bold: false, italic: true } }));
     source = edit(source); version++; documentModel.update(documentModel.content);
-    const current = locator.editorSourceIndex(documentModel), pairs = [target].filter(Boolean).flatMap(target => current.connections.get(target)?.preparedRanges || current.connections.get(target)?.ranges || []);
+    const current = locator.editorSourceIndex(documentModel), pairs = current.targetConnections(target);
     assert.ok(pairs.length, 'the confirmed connection survives the edit');
     const summarize = (index, pairs) => JSON.stringify(reviewCandidates(index, { fonts: true, edits: true, text: true, targets: [], connections: pairs }).map(item => ({
       start: item.sourceStart, end: item.sourceEnd, text: item.text, comparison: item.comparison,

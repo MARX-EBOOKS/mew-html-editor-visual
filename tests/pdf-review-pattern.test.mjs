@@ -83,10 +83,9 @@ test('ME32-150 clicking a highlighted footnote digit opens its exact empty OCR c
   assert.ok(opened, 'the footnote filter must not discard an explicit digit click');
   assert.equal(listenerRequest.notices[0], notice, 'candidate initialization receives the listener input directly');
   assert.equal('reviewRequest' in locator, false, 'listener input is never stored on the locator');
-  assert.equal(opened[2], 'selection:0:1');
-  assert.equal(locator.review.selection.id, opened[2], 'the focused selection is initialized with the cached candidates');
-  const items = (await providers.get('pdf-ocr').locator.reviewItems({ model, source, request: opened[3] })).items;
-  const selected = locator.review.selection;
+  assert.equal(opened[2], '0:1');
+  const selected = opened[3].snapshot.selection;
+  assert.equal(selected.id, opened[2]);
   assert.equal(selected.comparison.html, '9');
   assert.equal(selected.comparison.pdf, '');
   assert.equal(api.applyTextEdits(source, selected.options[0].edits), source.replace('>9</a>', '></a>'));
@@ -143,9 +142,10 @@ for (const splitMarkup of [false, true]) for (const query of ['WR', 'W', 'eWRr',
         'the expanded text selection precedes its overlapping format fault');
     }
     const expected = [];
-    for (let at = start; at >= 0 && at < index.raw.indexOf('correct '); at = index.raw.indexOf(query, at + query.length)) expected.push(at);
+    const limit = index.raw.indexOf(query === 'W' ? 'otWrm' : 'correct ');
+    for (let at = start; at >= 0 && at < limit; at = index.raw.indexOf(query, at + query.length)) expected.push(at);
     assert.deepEqual(Array.from(selections, item => item.sourceStart), expected,
-      'the selected text is the context, independent of other word prefixes and suffixes');
+      'a single changed letter needs matching word context');
     const matches = selections;
     assert.equal(locator.reviewLists.get(selections[0]).items, selections);
     provider.onSelect(selections[0], context, items);
@@ -162,7 +162,7 @@ for (const splitMarkup of [false, true]) for (const query of ['WR', 'W', 'eWRr',
     await provider.locator.reviewItems(manual);
     assert.equal(locator.index.source, source, 'manual edits use the same provider entry');
     assert.equal(provider.refreshAfterEdit, undefined, 'refresh lifecycle belongs to the shared review session');
-    assert.equal(source.replace('First longer', 'First'), '\r\n' + paragraphs.map((text, at) => `<p>${at < 3
+    assert.equal(source.replace('First longer', 'First'), '\r\n' + paragraphs.map((text, at) => `<p>${at < (query === 'W' ? 2 : 3)
       ? markup(text).replaceAll('W', 'V') : markup(text)}</p>`).join(''),
       'replacement applies exactly the highlighted group and preserves markup and other replacement patterns');
   });
@@ -206,13 +206,13 @@ for (const [pdfWord, preparedOnly, unmapped] of [['Ge-\nsinnung'], ['Gesin nung'
     assert.ok(opened);
     const [id, , focusId, request] = opened, realTextChange = pdfWord.includes('sinnnng');
     assert.equal(id, 'pdf-ocr');
-    assert.equal(focusId, realTextChange ? `selection:0:${wordEnd}` : `font:0:${wordEnd}`);
+    assert.equal(focusId, realTextChange ? `0:${wordEnd}` : `font:0:${wordEnd}`);
     assert.equal(request.kind, realTextChange ? undefined : 'font');
     const prepared = locator.review?.items;
     if (!realTextChange) assert.ok(prepared.some(item => item.font && item.id === focusId), 'font focus comes directly from the cached queue');
     const items = (await providers.get(id).locator.reviewItems({ model, source, request })).items;
     if (!realTextChange) assert.equal(items, prepared, 'opening the popup reuses the list prepared for the format click');
-    const selected = realTextChange ? locator.review.selection : items.find(item => item.id === focusId);
+    const selected = request.snapshot.selection ?? items.find(item => item.id === focusId);
     assert.ok(selected, 'clicked candidate must exist instead of falling forward to boshafen');
     assert.equal(!!selected.font, !realTextChange);
     assert.ok(items.some(item => item.comparison?.pdf.includes('t')), 'later text fault remains available');
@@ -494,9 +494,9 @@ test('a bracket selection batches the selected context but excludes other patter
   index.candidates = () => items;
   index.getDifferences();
   locator.cacheReview({ items, index });
-  assert.deepEqual(Array.from(locator.reviewLists.get(items[0]).items, item => item.id), ['0', '1', '2']);
+  assert.deepEqual(Array.from(locator.reviewLists.get(items[0]).items, item => item.id), ['0', '2']);
   provider.onSelect(items[0], context, items);
-  assert.deepEqual(Array.from(highlighted, item => item.id), ['0', '1', '2']);
+  assert.deepEqual(Array.from(highlighted, item => item.id), ['0', '2']);
   provider.apply({ items, item: items[0], position: 0, context }, false).apply();
-  assert.equal(source, '<p>Vereinigten] Vereinigten] Vereinigten] V[ereinigten]</p>');
+  assert.equal(source, '<p>Vereinigten] Verein[igten] Vereinigten] V[ereinigten]</p>');
 });
