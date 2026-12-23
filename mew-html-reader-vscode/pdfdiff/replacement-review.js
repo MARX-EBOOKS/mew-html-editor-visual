@@ -195,7 +195,15 @@ if (typeof module === 'object' && module.exports) {
             ? !hit.contains(editor.selection.active) : !hit.intersection(editor.selection))) return;
           const range = message.focus ? hit : hit.union(editor.selection);
           popup = { uri: document.uri, version: document.version, range, markdown: data.map(hoverMarkdown) };
-          return vscode.commands.executeCommand('editor.action.showHover', { focus: message.focus ? 'autoFocusImmediately' : 'noAutoFocus' });
+          const show = () => vscode.commands.executeCommand('editor.action.showHover', { focus: message.focus ? 'autoFocusImmediately' : 'noAutoFocus' });
+          if (!message.focus) return show();
+          // Mouse movement during the window switch can dismiss the native hover.
+          const target = popup;
+          await show();
+          await new Promise(resolve => setTimeout(resolve, 500));
+          if (popup !== target || focusRevision !== reader.focusRevision || reader.panel !== panel || panel.active
+            || vscode.window.activeTextEditor !== editor || !current(target, document) || !selection.isEqual(editor.selection)) return;
+          return show();
         }
         if (message.type === 'reviewPreview') {
           if (message.before !== document.getText()) throw new Error(t`原文已变化，请重新预览。`);

@@ -9,7 +9,7 @@ function deferred() {
   const promise = new Promise(done => { resolve = done; });
   return { promise, resolve };
 }
-function fixture() {
+function fixture(setTimeout = () => {}) {
   let hoverProvider;
   const commands = new Map(), messages = [], calls = [], listeners = {};
   const disposable = { dispose() {} };
@@ -63,7 +63,7 @@ function fixture() {
   };
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(require.resolve('../pdfdiff/replacement-review.js'), 'utf8'), {
-    module, require: name => name === 'vscode' ? vscode : require('../reader-core.cjs')
+    module, setTimeout, require: name => name === 'vscode' ? vscode : require('../reader-core.cjs')
   });
   reader.pdfSource = source;
   module.exports.register(reader);
@@ -89,6 +89,23 @@ test('HTML handoff shows its hover; PDF handoff focuses before dispatching popup
   assert.equal(f.messages.at(-1).type, 'reviewSourceAction');
   f.hover(false); await tick();
   assert.deepEqual(f.calls, ['pdf'], 'background hover cannot refocus HTML');
+});
+
+test('查看HTML briefly restores hover during the switch and stops on interaction', async () => {
+  for (const cancel of [null, f => f.selection(1), f => f.selection(2), f => f.editor.document.version++,
+    f => f.reader.focusRevision++, f => f.vscode.window.activeTextEditor = undefined]) {
+    const timers = [];
+    const f = fixture((resolve, delay) => timers.push({ resolve, delay }));
+    f.hover(true); await tick();
+    assert.equal(timers[0].delay, 500);
+    assert.equal(f.calls.at(-1)[1].focus, 'autoFocusImmediately');
+    cancel?.(f);
+    timers.shift().resolve(); await tick();
+    assert.equal(f.calls.filter(([id]) => id === 'editor.action.showHover').length, cancel ? 1 : 2);
+    assert.equal(timers.length, 0);
+    f.hover(false); await tick();
+    assert.equal(timers.length, 0);
+  }
 });
 
 test('查看HTML uses the whole PDF passage even while the editor reports the previous selection', async () => {
