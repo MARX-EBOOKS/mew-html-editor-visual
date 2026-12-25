@@ -411,7 +411,7 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
     await page.route('http://fonts.test/**', async route => {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="stage"><div class="pdfViewer"><div class="page" data-page-number="1" style="position:relative;width:600px;height:800px"><div class="textLayer"></div></div></div></div>' });
-      if (pathname.startsWith('/pdf')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../node_modules/pdfjs-dist/build' + pathname, import.meta.url)) });
+      if (pathname.startsWith('/pdf.')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../node_modules/pdfjs-dist/build' + pathname, import.meta.url)) });
       if (pathname === '/api/reader/settings') return route.fulfill({ json: { diffHighlight: true } });
       if (pathname.startsWith('/monaco/esm/')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../node_modules/monaco-editor/' + pathname.slice('/monaco/'.length), import.meta.url)) });
       return route.abort();
@@ -445,25 +445,26 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
       window.ReaderUI = { getPdfViewer: () => viewer };
       const providers = new Map();
       let opened = null, fontMarks = [];
-      window.ReplacementReview = { register(provider) { providers.set(provider.id, provider); return () => {}; }, refreshMenu() {}, invalidate() {},
+      window.ReplacementReview = { register(provider) { providers.set(provider.id, provider); return () => {}; }, bindSuggestions() {}, refreshMenu() {}, invalidate() {},
         isOpenFor: () => false, openForSelection(id) { opened = id; }, showNotice() {} };
       new Function(providerSource)();
       const html = '<p>' + words.join('\n') + '</p>';
       let liveHtml = html, version = 1;
-      const documentModel = new window.MewEditorCore.DocumentModel({ model: { getValue: () => liveHtml, getVersionId: () => version, getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
-      const context = { model, source: html, signal: new AbortController().signal };
-      const items = (await providers.get('pdf-font').locator.reviewItems(context)).items;
-      const content = providers.get('pdf-font').content({ context, model: context.model, items, choices: new Map(items.map(item => [item.id, item.options[0].id])) }, items[0]);
-      liveHtml = '<p>Regular\n<i>Italic</i>\n<b>Bold</b>\n<b><i>Both</i></b></p>'; version++; documentModel.update(documentModel.content);
-      const correct = (await providers.get('pdf-font').locator.reviewItems({ ...context, source: liveHtml })).items;
-      liveHtml = '<p>Regular\n<i>Italic</i>\n<b>Bold</b>\n<b>Both</b></p>'; version++; documentModel.update(documentModel.content);
-      const partial = (await providers.get('pdf-font').locator.reviewItems({ ...context, source: liveHtml })).items;
-      liveHtml = html; version++; documentModel.update(documentModel.content);
+      const documentModel = new window.MewEditorCore.DocumentModel({ model: { validateRange: r => r, getValue: () => liveHtml, getVersionId: () => version, getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
+      window.PdfReviewReady = Promise.resolve(window.PdfReviewProvider);
       new Function(highlightSource)();
       for (let i = 0; i < 100 && !window.PdfSelection; i++) await new Promise(resolve => setTimeout(resolve, 10));
       const editor = { document: documentModel, getModel: () => model, getDomNode: () => document.body, setSelection() {}, hasTextFocus: () => false, onDidChangeCursorSelection: () => ({ dispose() {} }),
         createDecorationsCollection: () => ({ clear() {}, set(marks) { fontMarks = marks; } }), getSelection: () => null };
       PdfSelection.attachViewer(viewer); PdfSelection.attachEditor(editor);
+      const context = { model, source: html, signal: new AbortController().signal };
+      const items = (await providers.get('pdf-font').locator.reviewItems(context)).items;
+      const content = providers.get('pdf-font').content({ context, model: context.model, items, choices: new Map(items.map(item => [item.id, item.options[0].id])) }, items[0]);
+      liveHtml = '<p>Regular\n<i>Italic</i>\n<b>Bold</b>\n<b><i>Both</i></b></p>'; version++; documentModel.update(documentModel.content);
+      const correct = (await providers.get('pdf-font').locator.reviewItems({ source: liveHtml })).items;
+      liveHtml = '<p>Regular\n<i>Italic</i>\n<b>Bold</b>\n<b>Both</b></p>'; version++; documentModel.update(documentModel.content);
+      const partial = (await providers.get('pdf-font').locator.reviewItems({ source: liveHtml })).items;
+      liveHtml = html; version++; documentModel.update(documentModel.content);
       const notice = new Promise(resolve => window.addEventListener('pdf-selection-difference', event => resolve(event.detail.notices[0]), { once: true }));
       const span = [...div.querySelectorAll('span')].find(node => node.textContent === 'Both');
       // PDF.js Find splits an original text div into text and highlight spans.
@@ -487,12 +488,15 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
       const after = div.querySelector('.mew-pdf-selection-highlight > div').getBoundingClientRect();
       const refreshed = Math.abs(after.left - before.left - 25) < 1 && Math.abs(after.width - before.width) < 1;
       PdfSelection.stop();
-      return { runs: runs.map(run => [run.italic, run.bold]), texts: items.map(item => item.text), message: content.message, selected: selected.target.index.fontRuns(selected.target.start, selected.target.end),
+      return { runs: runs.map(run => [run.italic, run.bold]), texts: items.map(item => item.text), message: content.message,
+        text: selected.html, selected: selected.target.index.fontRuns(selected.target.start, selected.target.end),
         refreshed, correct: correct.length, partial: partial.map(item => item.text), opened, marked };
     }, { providerSource, highlightSource: source });
     assert.deepEqual(result.runs, [[false, false], [true, false], [false, true], [true, true]]);
     assert.deepEqual(result.texts, ['Italic', 'Bold', 'Both']);
-    assert.equal(result.message, '斜体不一致（HTML 否 / PDF 是）');
+    assert.equal(result.message, '斜体不一致');
+    assert.equal(result.text, 'Both');
+    assert.equal(result.selected.length, 1);
     assert.equal(result.selected[0].italic, true);
     assert.equal(result.selected[0].bold, true);
     assert.equal(result.correct, 0);
@@ -503,7 +507,7 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
   } finally { await browser.close(); }
 });
 
-test('format notices suppress matching and unknown styles and stay compact over PDF in combined view', async () => {
+async function withFormatPopup(check) {
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
@@ -514,12 +518,14 @@ test('format notices suppress matching and unknown styles and stay compact over 
     });
     await page.goto('http://notice.test/');
     await page.addStyleTag({ content: await readFile(new URL('../public/pdfdiff/replacement-review.css', import.meta.url), 'utf8') });
-    await page.addScriptTag({ content: engineSource });
+    await page.addScriptTag({ content: `(() => { ${diffSource} })();` });
+    await page.addScriptTag({ content: fullReviewSource });
+    await page.evaluate(() => PdfReviewReady.then(() => true));
     await page.evaluate(async () => {
       let sourceValue = '<p>Word</p>', sourceVersion = 1;
-      const documentModel = new window.MewEditorCore.DocumentModel({ model: { getValue: () => sourceValue, getVersionId: () => sourceVersion, getPositionAt: n => ({ lineNumber: 1, column: n + 1 }), getOffsetAt: p => p.column - 1 } }), model = documentModel.model;
+      const documentModel = new window.MewEditorCore.DocumentModel({ model: { validateRange: r => r, getValue: () => sourceValue, getVersionId: () => sourceVersion, getPositionAt: n => ({ lineNumber: 1, column: n + 1 }), getOffsetAt: p => p.column - 1 } }), model = documentModel.model;
       const subscription = () => ({ dispose() {} });
-      const editor = { document: documentModel, getModel: () => model, getDomNode: () => document.getElementById('editor'), getSelection: () => window.selectedRange || null,
+      const editor = { createDecorationsCollection: () => ({ set() {}, clear() {} }), document: documentModel, getModel: () => model, getDomNode: () => document.getElementById('editor'), getSelection: () => window.selectedRange || null,
         getOption: () => false, getTargetAtClientPoint: () => null, setSelection(range) { if (window.passageSelection) window.selectedRange = range; }, revealRangeInCenterIfOutsideViewport() {}, focus() {},
         executeEdits(origin, edits) {
           for (const edit of edits.slice().reverse()) {
@@ -529,12 +535,14 @@ test('format notices suppress matching and unknown styles and stay compact over 
           sourceVersion++; documentModel.update(documentModel.content); return true;
         },
         onDidChangeModel: subscription, onDidChangeModelContent: subscription, onDidScrollChange: subscription };
+      model.getValueInRange = range => sourceValue.slice(range.startColumn - 1, range.endColumn - 1);
       const pdf = {};
       window.readerMonaco = { editor };
       window.ReaderUI = { getPdfViewer: () => ({ pdfDocument: pdf, container: document.getElementById('pdf') }) };
       let visibleTarget;
-      const locator = new PdfReviewProvider.PdfLocator({}, { getVisiblePages: () => [{ index: visibleTarget }] }), index = locator.editorSourceIndex(documentModel);
-      window.PdfSelection = { locator, showReviewPointer() {}, clearReviewPointer() {} };
+      const locator = new PdfReviewProvider.PdfLocator({}, { getTargets: () => [visibleTarget], getVisiblePages: () => [{ index: visibleTarget }] }), index = locator.editorSourceIndex(documentModel);
+      window.PdfSelection = { editor, locator, showReviewPointer() {}, clearReviewPointer() {} };
+      locator.indexFonts = async () => visibleTarget;
       const renderTarget = target => {
         target.normalized = window.PdfSelectionDiff.normalized(target.raw);
         const layer = target.layer = document.querySelector('.textLayer');
@@ -549,14 +557,16 @@ test('format notices suppress matching and unknown styles and stay compact over 
       index.remember(0, index.raw.length, target, { start: 0, end: index.raw.length });
       window.addEventListener('pdf-selection-difference', event => { window.lastReviewNotice = event.detail; });
       window.sendNotice = (bold, italic, unmapped = false, textMismatch = false) => {
-        target.raw = textMismatch ? index.raw.replace('Word', 'WxrX') : index.raw;
+        target.raw = textMismatch ? index.raw.replace('Word', textMismatch === 'candidate' ? 'Wxxd' : 'WxrX') : index.raw;
         renderTarget(target);
         index.connections.delete(target);
         index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
         target.parts[0].font = { bold, italic };
+        target.fontVersion = (target.fontVersion || 0) + 1;
         window.dispatchEvent(new CustomEvent('pdf-selection-difference', { detail: {
           editor, model, pdf, interactionId: Math.random(), targets: [target], anchor: { left: 0, top: 500, bottom: 520 },
-          notices: unmapped ? [{ html: 'X', pdf: 'Y' }] : [{ ...(textMismatch ? { html: index.raw, pdf: target.raw } : {}), fonts: [target.parts[0].font], text: 'Word', source: { index, start: 0, end: index.raw.length } }]
+          candidateId: textMismatch === 'candidate' ? locator.completeReview().items.find(item => !item.font).id : undefined,
+          notices: unmapped ? [{ html: 'X', pdf: 'Y' }] : [{ ...(textMismatch ? { html: index.raw, pdf: target.raw } : {}), fonts: [target.parts[0].font], text: 'Word', source: { index, start: 0, end: textMismatch ? index.raw.length : 4 } }]
         } }));
       };
       window.selectFormatPassage = (normal = false, mismatch = false) => {
@@ -578,27 +588,61 @@ test('format notices suppress matching and unknown styles and stay compact over 
         } }));
       };
     });
-    await page.addScriptTag({ content: fullReviewSource });
     const popup = page.locator('.replacement-review');
+    const withinPdf = () => {
+      const box = document.querySelector('.replacement-review').getBoundingClientRect(), pdf = document.getElementById('pdf').getBoundingClientRect();
+      return box.width <= 280 && box.left >= pdf.left && box.right <= pdf.right && box.top >= pdf.top && box.bottom <= pdf.bottom;
+    };
+    await check(page, popup, withinPdf);
+  } finally { await browser.close(); }
+}
+
+test('format notices highlight both rows and focus the differing word', async () => {
+  await withFormatPopup(async (page, popup, withinPdf) => {
     await page.evaluate(() => sendNotice(false, false));
     assert.equal(await popup.isHidden(), true, 'matching styles do not open a notice');
     await page.evaluate(() => sendNotice(null, null));
     assert.equal(await popup.isHidden(), true, 'unknown styles do not open a notice');
     await page.evaluate(() => sendNotice(true, null));
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '粗体不一致（HTML 否 / PDF 是）');
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '粗体不一致');
     assert.equal(await popup.getAttribute('data-side'), 'pdf');
     assert.equal(await popup.getAttribute('data-content-widget'), null);
-    const withinPdf = () => {
-      const box = document.querySelector('.replacement-review').getBoundingClientRect(), pdf = document.getElementById('pdf').getBoundingClientRect();
-      return box.width <= 280 && box.left >= pdf.left && box.right <= pdf.right && box.top >= pdf.top && box.bottom <= pdf.bottom;
-    };
     assert.equal(await page.evaluate(withinPdf), true, 'confirmed difference stays within PDF');
-    assert.equal(await popup.locator('[data-comparison]').textContent(), '', 'format-only notice shows only the differing format');
+    const rows = popup.locator('[data-comparison] > div mark');
+    assert.equal(await rows.count(), 2);
+    assert.equal(await rows.first().textContent(), await rows.last().textContent());
+    assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(node => {
+      const style = getComputedStyle(node);
+      return [style.fontWeight, style.textDecorationLine];
+    })), [['400', 'underline'], ['700', 'underline']]);
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(null, true); });
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '斜体不一致（HTML 否 / PDF 是）');
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '斜体不一致');
+    assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).fontWeight)), ['700', '700']);
+    await page.evaluate(() => { ReplacementReview.close(); selectFormatPassage(); });
+    assert.deepEqual(await rows.allTextContents(), ['Nur', 'Nur']);
+    const shifted = await page.evaluate(() => {
+      const comparison = { html: 'A Nur B', pdf: 'A extraNur B', source: { start: 10, index: {} }, target: { start: 20, index: {} } };
+      const fontRanges = [{ sourceStart: 12, sourceEnd: 15 }];
+      return PdfReviewProvider.comparisonRows({ selection: true, comparison, fontRanges }).map(row =>
+        row.parts.filter(part => part.changed).map(p => [p.text, p.source.start, p.target.start]));
+    });
+    assert.deepEqual(shifted, [[['', 12, 22], ['Nur', 12, 27]], [['extra', 12, 22], ['Nur', 12, 27]]]);
+    await rows.last().click();
+    assert.deepEqual(await page.evaluate(() => {
+      const { source, target } = lastReviewNotice.notices[0];
+      return [selectedRange.startColumn, selectedRange.endColumn, source.start, source.end, target.start, target.end];
+    }), [5, 8, 1, 4, 1, 4]);
+  });
+});
+
+test('format notices stay compact over PDF in combined view', async () => {
+  await withFormatPopup(async (page, popup, withinPdf) => {
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(true, true); });
     await page.waitForFunction(() => document.querySelector('[data-status]').textContent.includes('斜体不一致') && document.querySelector('[data-status]').textContent.includes('粗体不一致'));
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(true, true, false, true); });
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent.includes('文字不一致；斜体不一致；粗体不一致'));
+    assert.equal(await page.evaluate(withinPdf), true);
+    await page.evaluate(() => { ReplacementReview.close(); sendNotice(true, true, false, 'candidate'); });
     await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '文字不一致');
     assert.equal(await popup.locator('[data-position]').textContent(), '1 / 2', 'continuous text is one entry followed by its format entry');
     assert.ok(await popup.locator('[data-comparison] mark').count() >= 2);
@@ -606,7 +650,7 @@ test('format notices suppress matching and unknown styles and stay compact over 
     await popup.locator('[data-next]').click();
     assert.equal(await popup.locator('[data-position]').textContent(), '2 / 2');
     assert.match(await popup.locator('[data-status]').textContent(), /斜体不一致.*粗体不一致/);
-    assert.equal(await popup.locator('[data-comparison]').textContent(), '');
+    assert.deepEqual(await popup.locator('[data-comparison] mark').allTextContents(), ['Word', 'Word']);
     assert.equal(await popup.locator('[data-apply]').isEnabled(), true, 'format differences offer replacement');
     assert.equal(await popup.locator('[data-save]').isDisabled(), true);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('pdf-selection-difference', { detail: lastReviewNotice })));
@@ -616,38 +660,41 @@ test('format notices suppress matching and unknown styles and stay compact over 
     assert.equal(await popup.locator('[data-status]').textContent(), '文字不一致');
     assert.equal(await popup.locator('[data-apply]').isEnabled(), true);
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(null, null, false, true); });
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '文字不一致');
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '选区内有 2 处差异\n文字不一致');
     assert.doesNotMatch(await popup.textContent(), /未知/);
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(null, null, true); });
     assert.equal(await popup.locator('[data-status]').textContent(), '文字不一致');
     assert.equal(await popup.locator('.review-controls').first().isHidden(), true);
     assert.equal(await page.evaluate(withinPdf), true, 'unknown source notice stays within PDF');
     assert.ok((await popup.boundingBox()).width < 280, 'short notice shrinks to content');
-    await page.evaluate(() => { ReplacementReview.close(); sendNotice(true, true, false, true); });
+    await page.evaluate(() => { ReplacementReview.close(); readerMonaco.save = async () => true; sendNotice(true, true, false, 'candidate'); });
     await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '文字不一致');
-    await popup.locator('[data-apply]').click();
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent.includes('粗体不一致'));
+    await popup.locator('[data-save]').click();
+    await page.waitForFunction(() => document.querySelector('[data-position]').textContent === '1 / 1'
+      && document.querySelector('[data-status]').textContent.includes('粗体不一致'));
     assert.equal(await popup.locator('[data-position]').textContent(), '1 / 1', 'text replacement retains the format entry');
-    assert.equal(await page.evaluate(() => readerMonaco.editor.getModel().getValue()), '<p>WxrX</p>');
+    assert.equal(await page.evaluate(() => readerMonaco.editor.getModel().getValue()), '<p>Wxxd</p>');
     assert.equal(await popup.locator('[data-apply]').isEnabled(), true);
-    await popup.locator('[data-apply]').click();
-    assert.match(await page.evaluate(() => readerMonaco.editor.getModel().getValue()), /font-style:italic;font-weight:bold/);
+    await popup.locator('[data-save]').click();
+    await page.waitForFunction(() => readerMonaco.editor.getModel().getValue() !== '<p>Wxxd</p>');
+    assert.equal(await page.evaluate(() => readerMonaco.editor.getModel().getValue()), '<p><b><i>Wxxd</i></b></p>');
     await page.evaluate(() => { ReplacementReview.close(); selectFormatPassage(); });
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '斜体不一致（HTML 否 / PDF 是）');
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '斜体不一致');
     assert.equal(await page.evaluate(() => selectedRange === passageSelection), true,
       'automatic format review preserves the backward passage selection instead of selecting „Nur');
-    await page.evaluate(() => { ReplacementReview.close(); selectFormatPassage(true); });
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '斜体不一致（HTML 是 / PDF 否）');
-    await popup.locator('[data-apply]').click();
+    await page.evaluate(() => { ReplacementReview.close(false); selectFormatPassage(true); });
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '斜体不一致');
+    await popup.locator('[data-save]').click();
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '没有可审阅的差异。');
     assert.equal(await page.evaluate(() => readerMonaco.editor.getModel().getValue()),
       '<p>Vorträge <a href="/keep">über</a> die Grundlagen</p>', 'Apply removes surplus tags instead of inserting normal-style spans');
-    await page.evaluate(() => { ReplacementReview.close(); selectFormatPassage(true, true); });
-    await page.evaluate(() => document.querySelector('[data-all]').click());
+    await page.evaluate(() => { ReplacementReview.close(false); selectFormatPassage(true, true); });
+    await popup.locator('[data-save]').click();
     await page.waitForFunction(() => readerMonaco.editor.getModel().getValue().replace(/<[^>]+>/g, '').startsWith('Vortrage'));
     const batch = await page.evaluate(() => readerMonaco.editor.getModel().getValue());
     assert.equal(batch.replace(/<[^>]+>/g, ''), 'Vortrage über die Grundlagen', 'batch composes text replacement with removal of the surrounding italic tag');
     assert.doesNotMatch(batch, /font-style:normal/);
-  } finally { await browser.close(); }
+  });
 });
 
 test('Monaco standalone renders native character and insertion decorations', async () => {

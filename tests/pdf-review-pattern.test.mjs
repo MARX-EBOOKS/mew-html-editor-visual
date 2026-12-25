@@ -7,6 +7,25 @@ import vm from 'node:vm';
 
 import { diffSource, mappingSource, providerSource } from './support/pdf-harness.mjs';
 
+test('batch advance skips the selected tail and consecutive matches but stops at unrelated differences', () => {
+  const window = {};
+  vm.runInNewContext(diffSource + '\n' + mappingSource, { window });
+  const locator = new window.PdfReviewProvider.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const documentModel = new FixtureDocument({ model: { getValue: () => '<p>abcdef</p>', getVersionId: () => 1 } });
+  locator.editorSourceIndex(documentModel);
+  const items = Array.from('abcdef', (_, sourceStart) => ({ sourceStart, sourceEnd: sourceStart + 1 }));
+  const item = { sourceStart: 1, sourceEnd: 3, queueRange: [1, 2], selection: true };
+  const group = { items: [item, { sourceStart: 3, sourceEnd: 6 }], edits: [] };
+  locator.reviewLists.set(item, group);
+  const advance = () => locator.replacement({ item, items, position: 1, context: { documentModel } }, false).position;
+  assert.equal(advance(), items.length);
+  group.items[1].sourceStart = 4;
+  assert.equal(advance(), 3);
+  items[3].font = true;
+  group.items[1].sourceStart = 3;
+  assert.equal(advance(), 3);
+});
+
 test('font replacement retains overlapping faults and batch validation stays atomic', () => {
   for (const all of [false, true]) for (const conflict of [false, true]) {
     const window = { addEventListener() {}, removeEventListener() {} }, providers = new Map();
@@ -207,7 +226,6 @@ for (const [pdfWord, preparedOnly, unmapped] of [['Ge-\nsinnung'], ['Gesin nung'
     const [id, , focusId, request] = opened, realTextChange = pdfWord.includes('sinnnng');
     assert.equal(id, 'pdf-ocr');
     assert.equal(focusId, realTextChange ? `0:${wordEnd}` : `font:0:${wordEnd}`);
-    assert.equal(request.kind, realTextChange ? undefined : 'font');
     const prepared = locator.review?.items;
     if (!realTextChange) assert.ok(prepared.some(item => item.font && item.id === focusId), 'font focus comes directly from the cached queue');
     const items = (await providers.get(id).locator.reviewItems({ model, source, request })).items;
@@ -249,7 +267,7 @@ for (const kind of ['text', 'insertion', 'deletion', 'newline', 'format', 'word'
     const documentModel = new FixtureDocument({ model: { getValue: () => source, getVersionId: () => version,
       getOffsetAt: position => position.column - 1, getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
     const index = locator.editorSourceIndex(documentModel), target = new api.PdfConnections(new api.PdfLocator(), { raw: index.raw, parts: [] });
-    const items = [];
+    const candidates = [];
     let start = 0;
     for (const [at, paragraph] of paragraphs.entries()) {
       const a = start + (at < 5 ? paragraph.indexOf(' ') + 1 + (at === 2 ? 2 : prefix.length) : 0);
@@ -257,9 +275,8 @@ for (const kind of ['text', 'insertion', 'deletion', 'newline', 'format', 'word'
       const font = { bold: true, italic: at === 4 };
       if (format) target.parts.push({ start: a, end: b, font });
       const text = at === 4 ? 'OTHER' : replacement;
-      items.push({ id: String(at), sourceStart: a, sourceEnd: b,
-        selection: kind === 'selection',
-        ...(format ? { text: old, font, htmlFont: index.formats[a], formats: [{ font, htmlFont: index.formats[a] }] }
+      candidates.push({ id: String(at), sourceStart: a, sourceEnd: b,
+        ...(format ? { text: old, font, htmlFont: index.formats[a] }
           : { comparison: { html: old, pdf: text } }),
         options: [{ id: 'pdf', edits: format ? index.fontEdits(a, b, font)
           : kind === 'term' ? [{ start: index.starts[a], end: index.ends[b - 1], expected: old, text }]
@@ -286,20 +303,25 @@ for (const kind of ['text', 'insertion', 'deletion', 'newline', 'format', 'word'
     window.ReplacementReview = { register(provider) { providers.set(provider.id, provider); return () => {}; } };
     vm.runInNewContext(providerSource, { window, document: {}, setInterval: () => 0, clearInterval() {} });
     const provider = providers.get('pdf-ocr'), context = { editor, model, documentModel, index, targets: [target] };
-    index.candidates = () => items;
-    index.getDifferences();
-    const { plans } = locator.cacheReview({ items, index });
+    index.candidates = () => candidates;
+    const shared = index.getDifferences();
+    const data = locator.cacheReview({ index, shared });
+    const { items, plans } = data;
     for (const [i, item] of items.entries()) assert.equal(plans[i], item.options[0], 'suggestions reuse the candidate option');
-    provider.onSelect(items[1], context, items);
-    assert.deepEqual(Array.from(highlighted, item => item.id), matching.map(String), 'matching faults are highlighted with preview off');
+    const current = kind === 'selection' ? locator.selectionReview(data, {
+      html: old, pdf: replacement, source: { index, start: items[1].sourceStart, end: items[1].sourceEnd }
+    }).selection : items[1];
+    const starts = matching.map(i => items[i].sourceStart);
+    provider.onSelect(current, context, items);
+    assert.deepEqual(Array.from(highlighted, item => item.sourceStart), starts, 'matching faults are highlighted with preview off');
     assert.equal(classes.has('mew-review-preview'), false);
-    provider.onSelect(items[1], context, items, true);
-    assert.deepEqual(Array.from(highlighted, item => item.id), matching.map(String), 'preview uses the same replacement group');
+    provider.onSelect(current, context, items, true);
+    assert.deepEqual(Array.from(highlighted, item => item.sourceStart), starts, 'preview uses the same replacement group');
     assert.equal(classes.has('mew-review-preview'), true);
     provider.onClose(context);
     assert.equal(highlighted, null);
     assert.equal(classes.has('mew-review-preview'), false);
-    provider.apply({ items, item: items[1], position: 1, context: { ...context, source, version, snapshot: editor.document.snapshot },
+    provider.apply({ items, item: current, position: 1, context: { ...context, source, version, snapshot: editor.document.snapshot },
       choices: new Map(items.map(item => [item.id, 'pdf'])) }, false).apply?.();
     assert.equal(source, paragraphs.map((text, at) => {
       const a = at < 5 ? text.indexOf(' ') + 1 + prefix.length : 0;

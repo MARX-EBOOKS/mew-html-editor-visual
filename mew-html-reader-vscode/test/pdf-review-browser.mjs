@@ -59,7 +59,7 @@ const vscode = { Position, Range, Selection, MarkdownString,
   window: { activeTextEditor: editor, onDidChangeActiveTextEditor: () => disposable,
     onDidChangeTextEditorSelection(callback) { selectionListeners.push(callback); return disposable; },
     visibleTextEditors: [editor], createTextEditorDecorationType: () => ({ dispose() {} }),
-    showTextDocument: async () => editor }, workspace: { onDidChangeTextDocument: () => disposable, registerTextDocumentContentProvider: () => disposable, openTextDocument: async () => document } };
+    showTextDocument: async () => editor }, workspace: { getConfiguration: () => ({ get: (key, fallback) => key === 'allSelectionPopups' || fallback }), onDidChangeTextDocument: () => disposable, registerTextDocumentContentProvider: () => disposable, openTextDocument: async () => document } };
 const sandbox = { require: name => name === 'vscode' ? vscode : require(name), exports: {}, module: { exports: {} }, console, setTimeout, clearTimeout };
 vm.createContext(sandbox);
 vm.runInContext(source + '\nexports.pdfHtml=pdfHtml;exports.Controller=ReaderController;', sandbox);
@@ -102,7 +102,7 @@ const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 850 } });
   const errors = [];
-  let nativeHover = false, selectionHover = 0;
+  let nativeHover = false, selectionHover = 0, latestHover;
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') console.error(message.text()); });
   const panel = controller.panel = { onDidDispose() {}, webview: { onDidReceiveMessage(callback) { handlers.push(callback); return disposable; }, postMessage: async message => {
@@ -112,7 +112,7 @@ try {
   reviewHost.attach(controller, panel, sourceBridge, async () => {});
   controller.ready = true;
   await page.exposeFunction('nativePostMessage', async message => {
-    if (message.type === 'reviewHover') selectionHover++;
+    if (message.type === 'reviewHover') { selectionHover++; latestHover = message.hover[0].value; }
     if (message.type === 'reviewDecorations') nativeHover ||= message.decorations.some(mark =>
       mark.hoverMessage?.value.includes('mewReader:mew.pdf-difference'));
     if (message.type.startsWith('review')) handlers.forEach(callback => callback(message));
@@ -128,7 +128,7 @@ try {
   await page.waitForFunction(() => window.PdfSelection?.locator?.index?.getDifferences().items.length, null, { timeout: 15000 }).catch(async error => {
     console.log(await page.evaluate(() => ({ status: PdfSelection.status, model: readerMonaco.getValue(), index: PdfSelection.locator.index?.raw, prepared: !!PdfSelection.locator.index?.prepared, pages: ReaderUI.getPdfSourcePages(), options: PdfSelectionOptions, text: document.querySelector('.textLayer')?.textContent }))); console.log(errors); throw error;
   });
-  assert.equal(await page.evaluate(() => typeof PdfReviewProvider.sourceHover), 'undefined');
+  assert.equal(await page.evaluate(() => typeof PdfReviewProvider.sourceHover), 'function');
 
   await page.evaluate(() => window.PdfReviewProvider.locator.prepareReview({ editor: window.ReaderUI.getSourceEditor() }));
   const popup = page.locator('.replacement-review');
@@ -150,13 +150,30 @@ try {
   assert.equal(await popup.isVisible(), false, 'programmatic selection leaves PDF review closed');
 
   for (const [anchor, active, expected] of [[highlight, highlight, 'PDF:'],
+    [original.indexOf('Before'), original.indexOf(' WRONG'), 'Before'],
     [original.indexOf(' after') + 6, original.indexOf('Before'), 'Before RIGHT after']]) {
+    const previous = selectionHover;
     const selection = changeSelection(anchor, active, Mouse);
+    for (let i = 0; selectionHover === previous && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(selectionHover > previous);
+    assert.doesNotMatch(latestHover, /上一条|下一条/);
+    assert.equal(await popup.isVisible(), false);
+    const request = JSON.parse(decodeURIComponent(latestHover.match(/command:[^?]+\?([^)]*)/)[1]))[0];
+    await panel.webview.postMessage({ type: 'reviewSourceAction', action: 'mew.pdf-difference', request });
     await page.waitForFunction(expected => {
       const panel = document.querySelector('.replacement-review:not([hidden])[data-side="pdf"]');
       return panel?.querySelector('[data-comparison]').textContent.includes(expected);
     }, expected);
     assert.equal(editor.selection, selection, 'opening the PDF popup preserves the native selection and its direction');
+    if (expected === 'Before') {
+      const offsets = await page.evaluate(() => {
+        const { box, anchorElement } = PdfSelection.selectionNotice;
+        const rect = anchorElement.getBoundingClientRect(), panel = document.querySelector('.replacement-review').getBoundingClientRect();
+        return [panel.left - rect.left - box.x * rect.width, panel.top - rect.top - (box.y + box.h) * rect.height,
+          rect.top + box.y * rect.height - panel.bottom];
+      });
+      assert.ok(Math.abs(offsets[0]) < 2 && offsets.slice(1).some(gap => Math.abs(gap - 8) < 2), JSON.stringify(offsets));
+    }
     await popup.locator('[data-close]').click();
   }
   await page.locator('#tools summary').click();
@@ -190,5 +207,5 @@ try {
   assert.equal(await page.evaluate(() => typeof window.monaco), 'undefined');
   assert.ok(nativeHover, 'the native host receives the PDF difference Hover command');
   await page.screenshot({ path: path.join(root, 'test/artifacts/pdf-review.png') });
-  console.log('PASS: native HTML click and reversed selection open real PDF review, with preview/edit/save and stale-version rejection.');
+  console.log('PASS: native Hover links open real PDF review, with preview/edit/save and stale-version rejection.');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

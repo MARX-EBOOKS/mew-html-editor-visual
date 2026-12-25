@@ -190,6 +190,10 @@
         "title": "%mewReader.toggle.pdf-bold%"
       },
       {
+        "command": "mewReader.toggle.pdf-all-selections",
+        "title": "%mewReader.toggle.pdf-all-selections%"
+      },
+      {
         "command": "mewReader.toggle.pdf-selection",
         "title": "%mewReader.toggle.pdf-selection%"
       },
@@ -206,6 +210,12 @@
           "default": "",
           "scope": "resource",
           "description": "%configFile%"
+        },
+        "mewReader.allSelectionPopups": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "%mewReader.toggle.pdf-all-selections%"
         },
         "mewReader.autoOpenPdf": {
           "type": "boolean",
@@ -441,6 +451,10 @@
         },
         {
           "command": "mewReader.toggle.pdf-bold",
+          "group": "navigation@3"
+        },
+        {
+          "command": "mewReader.toggle.pdf-all-selections",
           "group": "navigation@3"
         },
         {

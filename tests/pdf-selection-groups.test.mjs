@@ -58,6 +58,18 @@ for (const markup of [false, true]) test(`single-character selections require th
   }).join(''));
 });
 
+test('a tagged single diff ignores one outer punctuation mark and preserves it on apply', async () => {
+  const cases = ['teWrm', '“teWrm', 'teWrm,', 'teWrm!!', 'te-Wrm', 'otWrm']
+    .map(text => ({ text, pdf: text.replace('W', 'V') }));
+  const markup = text => text.replace('W', '<i>W</i>');
+  const fixture = selectionFixture(cases, { markup });
+  const { item, state } = fixture.select('W', 'V');
+  assert.equal(fixture.locator.reviewLists.get(item).items.length, 3);
+  await fixture.provider.apply(state, false).apply();
+  assert.equal(fixture.source, cases.map(({ text }, i) =>
+    `<p>${markup(text).replace('W', i < 3 ? 'V' : 'W')}</p>`).join(''));
+});
+
 test('a selection cutting into one cached diff only replaces the selected characters', async () => {
   const fixture = selectionFixture([{ text: 'aaabcd', pdf: 'aaWXYZ' }, { text: 'abcdtail', pdf: 'WXYZtail' },
     { text: 'abcdcorrect', pdf: 'abcdcorrect' }, { text: 'abcddifferent', pdf: 'QRSTdifferent' }]);
@@ -68,25 +80,6 @@ test('a selection cutting into one cached diff only replaces the selected charac
   assert.equal(fixture.highlighted.length, 2);
   await fixture.provider.apply(state, false).apply();
   assert.equal(fixture.source, '<p>aaaXYd</p><p>aXYdtail</p><p>abcdcorrect</p><p>abcddifferent</p>');
-});
-
-test('whitespace-only differences stay out of the default queue but remain selectable and replaceable', async () => {
-  for (const [html, pdf, query, replacement] of [
-    ['A B', 'A  B', ' ', '  '],
-    ['A B', 'A\nB', ' ', '\n'],
-    ['A\nB', 'A B', '\n', ' ']
-  ]) {
-    const fixture = selectionFixture([{ text: html, pdf }]);
-    assert.equal(fixture.base.items.length, 0, 'whitespace alone must not enter the default review queue');
-    const { data, item, state } = fixture.select(query, replacement);
-    assert.ok(item, JSON.stringify([html, pdf]));
-    assert.equal(data.items, fixture.base.items);
-    assert.equal(data.items.length, 0);
-    const content = fixture.provider.content(state, item);
-    assert.ok(content.comparison.every(row => row.parts.some(part => part.changed)));
-    await fixture.provider.apply(state, false).apply();
-    assert.equal(fixture.source, `<p>${pdf}</p>`);
-  }
 });
 
 test('ME04-426: selecting e in verschiedenen does not remove e in der', async () => {
@@ -100,8 +93,11 @@ test('ME04-426: selecting e in verschiedenen does not remove e in der', async ()
   assert.equal(fixture.source, `<p>${html.slice(0, at) + html.slice(at + 1)}</p>`);
 });
 
-test('normalized-only differences stay selectable without entering the default queue', async () => {
+test('normalization-only differences do not open selection review', () => {
   for (const [html, pdf, query, replacement] of [
+    ['A B', 'A  B', ' ', '  '],
+    ['A B', 'A\nB', ' ', '\n'],
+    ['A\nB', 'A B', '\n', ' '],
     ['word-word', 'wordword', '-', ''],
     ['word\u2010word', 'wordword', '\u2010', ''],
     ['word\u2011word', 'wordword', '\u2011', ''],
@@ -115,18 +111,13 @@ test('normalized-only differences stay selectable without entering the default q
   ]) {
     const fixture = selectionFixture([{ text: html, pdf }]);
     assert.equal(fixture.base.items.length, 0, `normalized-only difference entered the queue: ${JSON.stringify([html, pdf])}`);
-    const { data, item, state } = fixture.select(query, replacement);
-    assert.ok(item, JSON.stringify([html, pdf]));
+    const { data, item } = fixture.select(query, replacement);
+    assert.equal(item, undefined, JSON.stringify([html, pdf]));
     assert.equal(data.items, fixture.base.items);
-    assert.equal(data.items.length, 0);
-    const content = fixture.provider.content(state, item);
-    assert.ok(content.comparison.every(row => row.parts.some(part => part.changed)), JSON.stringify([html, pdf]));
-    await fixture.provider.apply(state, false).apply();
-    assert.equal(fixture.source, `<p>${pdf}</p>`);
   }
 });
 
-test('standalone selections leave an existing default queue unchanged', () => {
+test('normalization-only selections leave an existing default queue unchanged', () => {
   for (const [html, pdf, query, replacement] of [
     ['word-word X', 'wordword Y', '-', ''],
     ['A B X', 'A  B Y', ' ', '  '],
@@ -135,7 +126,7 @@ test('standalone selections leave an existing default queue unchanged', () => {
     const fixture = selectionFixture([{ text: html, pdf }]), ids = Array.from(fixture.base.items, item => item.id);
     assert.equal(ids.length, 1);
     const { data, item } = fixture.select(query, replacement);
-    assert.ok(item);
+    assert.equal(item, undefined);
     assert.equal(data.items, fixture.base.items);
     assert.equal(data.items.length, 1);
     assert.deepEqual(Array.from(data.items, value => value.id), ids);
@@ -148,6 +139,41 @@ test('ordinary faults still require the same whole-word context', () => {
   const [item] = fixture.base.items;
   fixture.provider.onSelect(item, fixture.context, fixture.base.items);
   assert.equal(fixture.highlighted.length, 2);
+});
+
+for (const selected of [false, true]) test(`isolated letter batches only in matching context from ${selected ? 'a selection' : 'an ordinary diff'}`, async () => {
+  const cases = ['before W after', 'before W after', 'other W after', 'before W elsewhere', 'before W after']
+    .map((text, i) => ({ text, pdf: text.replace('W', i === 4 ? 'X' : 'V') }));
+  const fixture = selectionFixture(cases, { markup: text => text.replace('W', '<i>W</i>') });
+  const { base, context, provider, documentModel } = fixture;
+  const state = selected ? fixture.select('W', 'V').state : { context, items: base.items, item: base.items[0], position: 0 };
+  provider.onSelect(state.item, context, state.items);
+  assert.deepEqual(Array.from(fixture.highlighted, item => item.sourceStart), fixture.starts.slice(0, 2).map(start => start + 7));
+  const expected = cases.map(({ text }, i) => '<p>' + text.replace('W', i < 2 ? '<i>V</i>' : '<i>W</i>') + '</p>').join('');
+  assert.equal(documentModel.applyEdits(provider.content(state, state.item).edits).source, expected);
+  await provider.apply(state, false).apply();
+  assert.equal(fixture.source, expected);
+  assert.equal(fixture.undoStops, 2);
+});
+
+test('ME33-658 groups insertions at the same word despite adjacent markup', async () => {
+  const markup = ['métyers<sup><a id="ZF10" href="#F10">10</a></sup>', 'métyers,', 'métyers<span>ABC</span>',
+    '<small>12</small>métyers', 'métyers10', 'métyersABC', '12métyers'];
+  const cases = markup.map(html => {
+    const text = html.replace(/<[^>]+>/g, '');
+    return { text, pdf: text.replace('métyers', 'métayers') };
+  });
+  let at = 0;
+  const fixture = selectionFixture(cases, { markup: () => markup[at++] });
+  const { base, context, provider, documentModel } = fixture;
+  const state = { context, items: base.items, item: base.items[1], position: 1 };
+  provider.onSelect(state.item, context, state.items);
+  assert.deepEqual(Array.from(fixture.highlighted, item => item.id), Array.from(base.items.slice(0, 4), item => item.id));
+  const expected = markup.map((html, i) => '<p>' + (i < 4 ? html.replace('métyers', 'métayers') : html) + '</p>').join('');
+  assert.equal(documentModel.applyEdits(provider.content(state, state.item).edits).source, expected);
+  await provider.apply(state, false).apply();
+  assert.equal(fixture.source, expected);
+  assert.equal(fixture.undoStops, 2);
 });
 
 test('selection results reuse the queue without changing ordinary review or another session', () => {
@@ -242,11 +268,12 @@ test('native Hover includes a selected multi-diff passage outside the original q
   let hover;
   fixture.editor.showReviewHover = (range, value) => { hover = value; };
   const source = await readFile(new URL('../mew-html-reader-vscode/pdfdiff/replacement-review.js', import.meta.url), 'utf8');
-  const scope = { t: String.raw };
-  runInNewContext(source.slice(source.indexOf('  function hoverContent('), source.indexOf('  function comparison(')), scope);
+  const scope = { window: fixture.window };
+  runInNewContext(source.slice(source.indexOf('  function showHover('), source.indexOf('  function comparison(')), scope);
   scope.showHover(fixture.provider, fixture.context, item, data.items);
   assert.equal(hover.length, 1);
   assert.ok(hover[0].value.includes('W xx Z'));
+  assert.doesNotMatch(hover[0].value, /上一条|下一条/);
   const command = hover[0].value.match(/command:[^?]+\?([^)]*)/)[1];
   assert.deepEqual(JSON.parse(decodeURIComponent(command))[0].selection,
     { html: 'W xx Z', pdf: 'V xx Y', start: item.sourceStart, end: item.sourceEnd });
@@ -322,4 +349,153 @@ test('mouse selection jumps to the full current range synchronously in both shar
       assert.deepEqual(Array.from(published.at(-1), entry => [entry.start, entry.end]), [[start, end]]);
     }
   }
+});
+
+test('partial, exact and wider selections use the queued font candidate for the status', () => {
+  const fixture = selectionFixture([{ text: 'abcde', pdf: 'abcde' }]);
+  fixture.target.parts = [{ start: 1, end: 4, font: { italic: true, bold: true } }];
+  for (const query of ['c', 'bcd', 'abcde']) {
+    const { item, state } = fixture.select(query, query);
+    assert.equal(item.fontRanges[0], state.items[0]);
+    assert.equal(fixture.provider.content(state, item).message, '斜体不一致；粗体不一致');
+  }
+});
+
+test('mixed text and font selection previews and applies repeated patterns in one undo step', async () => {
+  const fixture = selectionFixture(Array.from({ length: 2 }, () => ({ text: 'W xx Z', pdf: 'V xx Y' })));
+  const { target, provider, documentModel } = fixture;
+  target.parts = [{ start: 0, end: target.raw.length, font: { italic: true, bold: true } }];
+  const { item, state } = fixture.select('W xx Z', 'V xx Y');
+  const content = provider.content(state, item);
+  assert.match(content.message, /选区内有 \d+ 处差异\n文字不一致；斜体不一致；粗体不一致/);
+  assert.equal(content.all, false);
+  const expected = '<p><b><i>V xx Y</i></b></p>'.repeat(2);
+  assert.equal(documentModel.applyEdits(content.edits).source, expected);
+  await provider.apply(state, false).apply();
+  assert.equal(fixture.source, expected);
+  assert.equal(fixture.undoStops, 2);
+});
+
+test('mixed replacements reuse escaped text across moved tags', () => {
+  const fixture = selectionFixture([{ text: 'abcde', pdf: 'a&<e' }]);
+  fixture.target.parts = [{ start: 2, end: 3, font: { italic: true, bold: false } }];
+  const { item, state } = fixture.select('abcde', 'a&<e');
+  const { edits } = fixture.provider.content(state, item);
+  assert.equal(fixture.documentModel.applyEdits(item.options[0].edits).source, '<p>a&amp;&lt;e</p>');
+  assert.equal(fixture.documentModel.applyEdits(edits).source, '<p>a<i>&amp;&lt;</i>e</p>');
+});
+
+test('all selections adds read-only identical text without changing difference popups', async () => {
+  const fixture = selectionFixture([{ text: 'W xx Z', pdf: 'V xx Y' }]);
+  const { window, editor, model, index, target, provider, context } = fixture;
+  const opened = [];
+  window.ReplacementReview.openForSelection = (id, editor, focus, request) => opened.push(request.snapshot);
+  const show = (start, end, side = 'pdf') => window.PdfReviewProvider.openDifference({
+    editor, model, pdf: target.pdf, side, notices: [{ source: { index, start, end }, target: { index: target, start, end } }]
+  });
+  for (const enabled of [false, true]) {
+    window.PdfSelection.allSelectionPopups = enabled;
+    await show(2, 4);
+    assert.equal(opened.length, Number(enabled));
+    if (enabled) {
+      const { items, selection } = opened.pop();
+      const content = provider.content({ context, items }, selection);
+      assert.equal(content.apply, false);
+      assert.deepEqual(Array.from(content.comparison, row => row.label), ['HTML']);
+      assert.equal(content.comparison[0].parts.map(part => part.text).join(''), 'xx');
+      assert.match(window.PdfReviewProvider.sourceHover(selection, model, 'review').value, /^\[查看PDF\]\(command:review.*\)$/);
+      assert.equal(provider.content({ context, items }, selection, true).comparison.length, 0);
+      window.PdfSelection.selectionNotice = selection.comparison;
+      assert.equal(provider.menuRequest(editor).snapshot.selection.comparison, selection.comparison);
+    }
+    for (const side of ['html', 'pdf']) for (const end of [1, 6]) {
+      await show(0, end, side);
+      const { items, selection } = opened.pop();
+      assert.equal(items, fixture.locator.currentReview.items);
+      assert.equal(items.length, 2);
+      assert.match(window.PdfReviewProvider.sourceHover(selection, model, 'review').value, /替换&保存/);
+      const html = provider.content({ context, items }, selection, true);
+      assert.equal(html.readOnly, false);
+      assert.equal(html.apply, true);
+      assert.deepEqual(Array.from(html.comparison, row => row.label), ['HTML', 'PDF']);
+      const content = provider.content({ context, items }, selection);
+      assert.equal(content.apply, true);
+      assert.deepEqual(Array.from(content.comparison, row => row.label), ['HTML', 'PDF']);
+    }
+  }
+});
+
+test('ordinary selections keep inline formatting in the HTML row and native hover', () => {
+  const fixture = selectionFixture([{ text: 'same', pdf: 'same' }], { markup: () => '<i>sa</i><b>me</b>' });
+  const { index, locator, provider, context, window, model } = fixture;
+  const notice = { html: 'same', pdf: 'same', source: { index, start: 0, end: 4 }, showAll: true };
+  const { items, selection } = locator.completeReview({}, notice);
+  assert.equal(provider.content({ context, items }, selection, true).comparison.length, 0);
+  assert.match(window.PdfReviewProvider.sourceHover(selection, model, 'review').value, /^\[查看PDF\]/);
+  assert.equal(selection.rows, undefined, 'link-only presentations skip row generation');
+  const { comparison } = provider.content({ context, items }, selection);
+  assert.equal(provider.content({ context, items }, selection).comparison, comparison);
+  assert.equal(comparison.length, 1);
+  assert.deepEqual(Array.from(comparison[0].parts, part => [part.text, part.italic, part.bold]),
+    [['sa', true, false], ['me', false, true]]);
+  assert.equal(window.PdfReviewProvider.sourceHover(selection, model).value, '*sa***me**');
+});
+
+test('a late text selection skips unrelated earlier candidates and reuses its full comparison', () => {
+  const { base, locator, select, provider, window, model } = selectionFixture(
+    Array.from({ length: 64 }, (_, i) => ({ text: `word${i}X`, pdf: `word${i}Y` })));
+  assert.equal(base.items.length, 64);
+  const overlaps = locator.overlapsDifference;
+  let checks = 0;
+  locator.overlapsDifference = function (...args) { checks++; return overlaps.apply(this, args); };
+  const { item, state } = select('X', 'Y', 63);
+  assert.equal(item.queueRange[0], 63);
+  assert.ok(checks < 5, `checked ${checks} ranges`);
+  window.PdfReviewProvider.sourceHover(item, model);
+  const rows = provider.content(state, item).comparison;
+  assert.equal(rows, window.PdfReviewProvider.comparisonRows(item));
+  assert.notEqual(rows, window.PdfReviewProvider.comparisonRows(item, true));
+});
+
+test('View PDF menu and quick fix open current selections with either popup setting', async () => {
+  const { window, editor, model, listeners, index, target, locator, provider } = selectionFixture([{ text: 'same', pdf: 'same' }]);
+  const range = {}, opened = [];
+  let action;
+  model.uri = 'file:///book.html';
+  editor.getSelection = () => ({ equalsRange: other => range === other });
+  editor.addAction = value => { action = value; };
+  editor.onDidDispose = () => {};
+  editor.createDecorationsCollection = () => ({ set() {}, clear() {} });
+  window.ReplacementReview.bindSuggestions = () => {};
+  window.ReplacementReview.openForSelection = (id, owner, focus, request) => opened.push(request);
+  listeners.get('pdf-selection-sources')({ detail: { editor, pdf: target.pdf } });
+  let top = 10;
+  const page = { isConnected: true, getBoundingClientRect: () => ({ left: 20, top, width: 400, height: 800 }) };
+  locator.textEnabled = false;
+  const notice = window.PdfSelection.selectionNotice = { source: { index, start: 0, end: 4 }, target: { index: target, start: 0, end: 4 } };
+  notice.anchorElement = page;
+  notice.box = { x: 0.25, y: 0.5, h: 0.125 };
+  await window.PdfReviewProvider.openDifference({ editor, model, pdf: target.pdf, side: 'html', notices: [notice] });
+  const request = { model: model.uri, version: model.getVersionId(), range };
+  await action.run(editor, { ...request, range: {} });
+  await action.run(editor, { ...request, version: request.version + 1 });
+  assert.equal(opened.length, 0);
+  for (const enabled of [false, true]) {
+    window.PdfSelection.allSelectionPopups = enabled;
+    for (const candidateId of [undefined, '0:4']) {
+      window.PdfSelection.selectionNotice.source.candidateId = candidateId;
+      for (const args of [undefined, request]) {
+        assert.equal(await action.run(editor, args), true);
+        const current = opened.pop(), item = current.snapshot.selection;
+        assert.equal(item.readOnly, true);
+        const anchor = () => provider.presentation({ editor, request: current }, item).anchor;
+        assert.deepEqual({ ...anchor() }, { left: 120, top: top + 400, bottom: top + 500 });
+        top -= 10;
+        assert.equal(anchor().top, top + 400);
+        assert.equal(window.PdfSelection.allSelectionPopups, enabled);
+      }
+    }
+  }
+  window.PdfSelection.selectionNotice = null;
+  assert.equal(await action.run(editor), false);
 });

@@ -60,7 +60,7 @@ test('popup candidates share one selection lookup and the missing text caret', a
   const shared = { items: [{ sourceStart: 14, sourceEnd: 18 }, { sourceStart: 6, sourceEnd: 13, missing: true }] };
   source.getDifferences = () => shared;
   source.missingRange = () => ({ start: 5, end: 5, endBias: true });
-  const { items: [item, missing] } = locator.cacheReview({ index: source, shared }, { selected: true, edits: false });
+  const { items: [item, missing] } = locator.cacheReview({ index: source, shared }, { changes: [], edits: false });
   assert.equal(shared.items[0].pdfSource, undefined);
 
   const findLocations = locator.findLocations.bind(locator);

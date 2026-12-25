@@ -111,6 +111,8 @@ let syncChannel = null;
 let combining = false;
 
 async function viewPdf() {
+  const review = editor.getAction('mew.pdf-difference');
+  if (review && !editor.getSelection().isEmpty() && await review.run()) return;
   if (!syncSession) {
     syncSession = crypto.randomUUID();
     const url = new URL(location.href);

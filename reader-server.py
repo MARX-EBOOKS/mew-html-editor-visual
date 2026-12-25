@@ -84,6 +84,7 @@ def settings(value=None):
                 diffHighlight=value.get('diffHighlight') is not False,
                 sourceDiffHighlight=value.get('sourceDiffHighlight') is not False,
                 selectionHighlight=value.get('selectionHighlight') is not False,
+                allSelectionPopups=value.get('allSelectionPopups') is True,
                 italicDetection=value.get('italicDetection') is not False,
                 boldDetection=value.get('boldDetection') is not False)
 

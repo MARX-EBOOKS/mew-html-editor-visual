@@ -11,6 +11,7 @@
   "diffHighlight": true,
   "sourceDiffHighlight": true,
   "selectionHighlight": true,
+  "allSelectionPopups": false,
   "italicDetection": true,
   "boldDetection": false
 }

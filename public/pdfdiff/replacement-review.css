@@ -28,7 +28,9 @@ body.dark{--mew-review-accent:#3994bc;--mew-review-highlight:#3994bc26;--mew-rev
 :is(.replacement-review,.replacement-review [data-comparison]>div)::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,var(--muted,#888) 80%,transparent)}
 :is(.replacement-review,.replacement-review [data-comparison]>div)::-webkit-scrollbar-button{display:none;width:0;height:0}
 @supports selector(::-webkit-scrollbar){:is(body,body.dark) .replacement-review,:is(body,body.dark) .replacement-review [data-comparison]>div{scrollbar-width:auto;scrollbar-color:auto}}
-.replacement-review mark{background:var(--mew-review-highlight);color:inherit;font-weight:bold}
+.replacement-review mark{background:color-mix(in srgb,var(--mew-review-accent) 15%,transparent);color:inherit}
+.replacement-review [data-comparison]:not(.has-bold) mark{font-weight:bold}
+.replacement-review .has-bold mark{text-decoration:underline 2px var(--mew-review-accent);text-underline-offset:2px}
 .replacement-review mark:empty{display:inline-block;position:relative;z-index:1;width:6px;margin:0 -3px;height:1.1em;vertical-align:-.15em;background:linear-gradient(var(--mew-review-accent),var(--mew-review-accent)) center/2px 100% no-repeat}
 body.dark .replacement-review{background:var(--vscode-editorWidget-background,#202122)}
 .review-heading,.review-controls,.review-options,.review-feature{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

@@ -8,7 +8,7 @@ PDF 审阅使用原有紧凑弹窗，每次显示一个候选，通过前后条�
 
 关闭 PDF 默认差异高亮时，点击差异或选择文字仍显示当前同模式组的 PDF 高亮；关闭弹窗后清除该组高亮。
 
-打开差异或选择文字后，PDF 指针高亮当前同模式候选组，不依赖“预览”开关；“预览”在 Monaco 中按字符显示该组的修改，“替换&保存”应用同一组。选中的词干或短语沿用 Monaco 匹配并保留大小写及词尾；单字符差异只在相同词语上下文中分组。关闭弹窗后恢复默认差异高亮。
+选区对照复用选中范围内的字体候选。多处差异先显示总数，再列出文字、斜体和粗体中实际不一致的项目。点击“替换&保存”后，弹窗自动切换到下一条未处理的差异。没有下一条时，弹窗保留并显示末尾或无差异提示。
 
 `index.html` 和 `reader.html` 共用“审阅”按钮及“审阅选项”菜单。按钮直接打开 PDF 差异审阅；双窗口时使用当前配对编辑器，同时显示源码与 PDF 弹窗。
 
@@ -69,7 +69,7 @@ PDF 选区通过结果的 `selection` 独立提供，不替换、合并或重排
 
 选区定位按需取得当前页的 scope 和映射，选区命中、缺失项查询统一使用 `differencesIn()`，不主动刷新整份连接或生成完整差异队列。完整差异及装饰更新统一走已有的 `queueWarm()` 空闲调度；拖选期间暂停，松开后等待交互空闲，完成后重新定位、补齐缺失项。已有快照的选区请求直接查询缓存；异步返回后核对交互序号和选区，模型版本、编辑器及 PDF 归属复用 `prepareReview()` 校验，丢弃过期请求。普通源码刷新复用同一份差异结果，不清空当前选区分组。Monaco/原生编辑器的灯泡和补全回调只读取同版本、同 PDF、同探测设置的已准备方案，等待后台更新，不在每次选区变化时触发完整 diff。
 
-`content(state, item)` 定义弹窗内容；没有当前候选时 `item` 为 `undefined`。`comparison` 是行数组，每行包含 `label` 和 `parts: [{ text, changed }]`，由公共弹窗以纯文本渲染。`range` 控制源码选区。`options` 定义显示的单选项；`applyLabel` 定义操作文字；`advance/expanded/all: false` 可隐藏对应操作。`title` 可覆盖注册名称。公共模块不推导 HTML/PDF 对照、替换范围或裁剪方式。
+`content(state, item)` 定义弹窗内容；没有当前候选时 `item` 为 `undefined`。`comparison` 是行数组，每行包含 `label` 和 `parts: [{ text, changed, italic, bold }]`。弹窗用文本节点显示原文。文字、斜体和粗体差异均加底色，点击任一行的选区高亮可聚焦对应片段。默认加粗差异文字。对照中任一行含粗体时，两行都保留原字重，改用下划线强调差异。`range` 控制源码选区。`options` 定义显示的单选项；`applyLabel` 定义操作文字；`advance/expanded/all: false` 可隐藏对应操作。`title` 可覆盖注册名称。公共模块不推导 HTML/PDF 对照、替换范围或裁剪方式。
 
 `apply(state, all)` 可以同步或异步返回更新后的会话字段。`state` 包含候选数组、当前 `position`、选项 `choices` 和发现上下文 `context`；`editor/model/source/version` 统一从 `state.context` 读取，不在会话顶层重复保存。`content/preview/apply` 使用同一结构。功能脚本负责实际修改、只读与冲突检查，以及候选移除和坐标维护；公共模块更新 `context` 的原文与版本、渲染结果或显示错误。`all` 仅表示当前文件全部候选，不批量改写其他文件。
 
@@ -77,7 +77,7 @@ PDF 选区通过结果的 `selection` 独立提供，不替换、合并或重排
 
 预览开启时，Monaco 灯泡提供当前拟议方案的 quick fix，复用预览的所选 `edits`（包括同组替换），并携带模型版本；应用后可撤销。`ReplacementReview.bindSuggestions(editor, provide)` 接收返回 `{ label, edits }[]` 的同步回调，让差异处的参考建议在弹窗关闭或预览关闭时仍然可用。PDF provider 复用当前索引、候选缓存和 pattern 词边界，保留原始替换方案中的标签位置；缺失 OCR 与格式差异不生成输入补全。仅手动输入、粘贴后自动打开 Monaco 建议列表，移动光标及程序修改不触发；输入法组合期间等待组合结束。单行 pattern 以可接受的补全项显示，接受后替换当前位置的完整 pattern；跨行方案仍通过灯泡或审阅操作处理。两类入口都检查当前模型、只读状态和原文；编辑器释放时注销 provider。验证：`node tests/replacement-suggestions-browser.mjs`。
 
-可选接口保留 `isEnabled/setEnabled/available/isCurrent/onSelect/presentation`。审阅会话直接从结果的 `selection.queueRange` 确定选区起点，`containsSelection(item, request)` 判断选区是否属于当前候选。仅有 `setEnabled` 的功能注册为独立开关。`ReplacementReview.invalidate(id)` 使外部依赖变化后的会话失效并自动重新计算。
+可选接口保留 `isEnabled/setEnabled/available/isCurrent/onSelect/presentation`。点击差异标记打开候选队列。选区与全文审阅使用相同的文字差异判定，归一化后相同的文字不触发差异弹窗，也不参与替换。拖选或双击文字时，含差异的选区在两侧均显示完整对照、前后条导航和选区替换。导航后切换到对应的单条候选。开启“所有选区均弹窗”后，PDF 侧的普通选区展示带格式的 HTML 原文。无差异时，分窗 HTML 侧和 VS Code 悬浮提示只提供“查看PDF”，没有对应 OCR 文字时不弹出。审阅菜单优先复用当前选区对照，没有可用的选区对照时打开全文队列。替换并保存会一次提交当前文件内所有相同 pattern 的修改。`containsSelection(item, request)` 判断选区是否属于当前候选。仅有 `setEnabled` 的功能注册为独立开关。`ReplacementReview.invalidate(id)` 使外部依赖变化后的会话失效并自动重新计算。
 
 双窗口切回阅读器或编辑器时，以 `document.hasFocus()` 配合窗口 `blur` 判断是否离开窗口：首次点击保留两边弹窗，随后点击其他位置才关闭。弹窗在后台打开或刷新也保留此状态；焦点进入内嵌 iframe 不算切换窗口。键盘开始操作后恢复普通关闭行为，窗口切换用的修饰键及 Alt+Tab 不消耗首次点击保护；关闭按钮始终生效。
 

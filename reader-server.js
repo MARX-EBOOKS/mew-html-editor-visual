@@ -98,6 +98,7 @@ function readerSettings(value = {}) {
     diffHighlight: value.diffHighlight !== false,
     sourceDiffHighlight: value.sourceDiffHighlight !== false,
     selectionHighlight: value.selectionHighlight !== false,
+    allSelectionPopups: value.allSelectionPopups === true,
     italicDetection: value.italicDetection !== false,
     boldDetection: value.boldDetection !== false
   };

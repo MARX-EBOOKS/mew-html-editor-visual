@@ -4,6 +4,7 @@
   "mewReader.toggle.pdf-ocr": "MEW Reader: Toggle PDF Text Review",
   "mewReader.toggle.pdf-font": "MEW Reader: Toggle PDF Italic Review",
   "mewReader.toggle.pdf-bold": "MEW Reader: Toggle PDF Bold Review",
+  "mewReader.toggle.pdf-all-selections": "MEW Reader: Toggle Popups for All Selections",
   "mewReader.toggle.pdf-selection": "MEW Reader: Toggle PDF Diff Highlighting",
   "mewReader.toggle.source-diff": "MEW Reader: Toggle Source Diff Highlighting",
   "configFile": "Path to the JSON configuration, relative to the workspace folder or absolute. Leave blank to search for .mew-reader.json or mew-reader.json from the HTML directory upwards.",

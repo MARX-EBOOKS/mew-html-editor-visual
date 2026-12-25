@@ -4,6 +4,7 @@
   "mewReader.toggle.pdf-ocr": "MEW Reader: 切换PDF 文字差异审阅",
   "mewReader.toggle.pdf-font": "MEW Reader: 切换PDF 斜体差异审阅",
   "mewReader.toggle.pdf-bold": "MEW Reader: 切换PDF 粗体差异审阅",
+  "mewReader.toggle.pdf-all-selections": "MEW Reader: 切换所有选区均弹窗",
   "mewReader.toggle.pdf-selection": "MEW Reader: 切换PDF 差异高亮",
   "mewReader.toggle.source-diff": "MEW Reader: 切换源码差异高亮",
   "configFile": "JSON 配置路径；相对路径以工作区文件夹为基准。留空时从当前 HTML 目录向上查找 .mew-reader.json 或 mew-reader.json。",

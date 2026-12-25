@@ -470,9 +470,9 @@ test('font detection preserves unknown attributes and merges only compatible UTF
   const runs = index.fontRuns(2, 7);
   assert.equal(runs.length, 2);
   assert.equal(index.raw.slice(runs[0].start, runs[0].end), 'a b');
-  const hover = formats => reviewProvider(api).sourceHover({ font: {}, formats }, {}).value;
-  assert.match(hover(runs.map(run => ({ htmlFont: run, font: run }))), /斜体：混合；粗体：混合/);
-  assert.match(hover([]), /未知/);
+  const hover = reviewProvider(api).sourceHover({ text: 'Wort', htmlFont: { italic: true },
+    font: { italic: null, bold: true } }, {}).value;
+  assert.equal(hover, 'HTML: *Wort*\n\nPDF: **Wort**');
 });
 
 test('text and formatting corrections preserve tag boundaries and equivalent punctuation', () => {
@@ -683,7 +683,7 @@ test('text and font highlights keep independent ranges across tags and adjacent 
     for (const { options } of marks) {
       const font = options.inlineClassName === 'mew-font-diff-text';
       assert.equal(options.description, font ? 'PDF font difference' : 'PDF OCR text difference');
-      assert.match(options.hoverMessage.value, font ? /PDF: 斜体/ : /PDF:/);
+      assert.match(options.hoverMessage.value, font ? /HTML: \*.+\*\n\nPDF: [^*]/ : /PDF:/);
     }
   }
   const index = new api.PdfConnections(locator, '<i>word</i> gap WRONG');
@@ -753,8 +753,8 @@ test('format differences include missing, surplus and partially marked bold ital
   const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] });
   assert.deepEqual(Array.from(items, item => item.text), ['A', 'B', 'C', '𠀀']);
   assert.equal(items[0].htmlFont.bold, false, 'italic alone misses the bold half');
-  assert.equal(items[1].formats[0].htmlFont.italic, false, 'bold alone misses the italic half');
-  assert.equal(items[2].formats[0].font.bold, false, 'surplus HTML formatting is also flagged');
+  assert.equal(items[1].htmlFont.italic, false, 'bold alone misses the italic half');
+  assert.equal(items[2].font.bold, false, 'surplus HTML formatting is also flagged');
   const revised = api.applyTextEdits(html, items.flatMap(item => item.options[0].edits));
   const corrected = new api.PdfConnections(locator, revised);
   assert.equal(corrected.raw, index.raw, 'format replacement preserves all visible text and UTF-16 characters');
@@ -1664,7 +1664,7 @@ test('PDF replacement batches identical patterns and retains different text or f
       const font = { italic: at === 2, bold: at !== 2 };
       if (format) target.parts.push({ start, end, font });
       return { id: String(at), sourceStart: start, sourceEnd: end,
-        ...(format ? { text: index.raw.slice(start, end), font, htmlFont: index.formats[start], formats: [{ font, htmlFont: index.formats[start] }] }
+        ...(format ? { text: index.raw.slice(start, end), font, htmlFont: index.formats[start] }
           : { comparison: { html: index.raw.slice(start, end), pdf: at === 2 ? 'DIFFERENT' : 'RIGHT𠀀' } }),
         options: [{ id: format ? 'format' : 'pdf', edits: format ? index.fontEdits(start, end, font)
           : index.textEdits(start, end, at === 2 ? 'DIFFERENT' : 'RIGHT𠀀') }] };

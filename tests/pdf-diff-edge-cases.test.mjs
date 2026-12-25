@@ -135,13 +135,13 @@ test('whitespace-only PDF selections retain their raw difference', () => {
   const value = { html: 'A B', pdf: 'A  B' };
   const diff = api.comparisonIndex(value), { parts } = diff;
   assert.ok(!parts.some(part => part.inconsistent), 'default review ignores whitespace-only changes');
-  assert.ok(parts.some(part => part.changed), 'selection review retains raw whitespace');
+  assert.ok(parts.some(part => part.changed), 'the mapping retains raw whitespace');
   assert.ok(diff instanceof api.diffIndex);
   assert.equal(api.comparisonIndex(value), diff);
   const rows = api.comparisonRows(value);
   assert.ok(diff.rows.includes(rows));
   assert.ok(!rows.some(row => row.parts.some(part => part.changed)));
-  assert.ok(api.comparisonRows(value, true, false, true).some(row => row.parts.some(part => part.changed)));
+  assert.ok(!api.comparisonRows(value, false).some(row => row.parts.some(part => part.changed)));
   for (const [html, pdf, start, end] of [['A B', 'A  B', 1, 3], ['A B', 'A\nB', 1, 2], ['A\nB', 'A B', 1, 2]]) {
     const source = new api.PdfConnections(locator, html), target = new api.PdfConnections(locator, { raw: pdf, parts: [] });
     source.remember(0, html.length, target, { start: 0, end: pdf.length });

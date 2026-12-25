@@ -170,11 +170,7 @@
     return owner?.mewWorkbench || owner?.readerMonaco;
   }
   function message(text) { get('status').textContent = text; get('status').hidden = !text; }
-  function current(state = session) {
-    const selected = state?.selection, range = selected?.queueRange;
-    const item = state?.items?.[state.position];
-    return range && state.position >= range[0] && state.position <= range[1] && !item?.font ? selected : item;
-  }
+  function current(state = session) { return state?.selection || state?.items?.[state.position]; }
   function selectedEdits(all = false) {
     return session.content?.[all ? 'allEdits' : 'edits'] || (all ? session.items : session.provider.matchingItems?.(current(), session.context, session.items) || [current()])
       .flatMap(item => item?.options.find(value => value.id === session.choices.get(item.id))?.edits || []);
@@ -240,7 +236,12 @@
     };
     listeners.push({ dispose: () => { controller.applyCodeAction = applyCodeAction; controller._actionWidgetService = widgets; } });
     const codeActions = { provideCodeActions: (model, range) => ({
-      actions: plans(model, range).map(value => ({
+      actions: [
+        ...(model === editor.getModel() && !range.isEmpty() && editor.getAction('mew.pdf-difference') ? [{
+          title: t`查看PDF`, kind: 'quickfix', command: { id: `${editor.getId()}:mew.pdf-difference`, title: t`查看PDF`,
+            arguments: [{ model: model.uri.toString(), version: model.getVersionId(), range }] }
+        }] : []),
+        ...plans(model, range).map(value => ({
         title: value.title || value.edits.map(edit => edit.text || t`删除此处文字`).join('、'), kind: 'replace',
         reviewPreview() {
           if (editor.getModel() === model && model.getVersionId() === this.edit.edits[0].versionId
@@ -248,11 +249,11 @@
         },
         edit: { edits: value.edits.map(edit => ({ resource: model.uri, versionId: model.getVersionId(),
           textEdit: { range: editor.document.rangeAt(edit.start, edit.end), text: edit.text } })) }
-      })), dispose() {}
+      }))], dispose() {}
     }) };
     state.refreshActions = () => {
       state.codeActions?.dispose();
-      state.codeActions = api.languages.registerCodeActionProvider('*', codeActions, { providedCodeActionKinds: ['replace'] });
+      state.codeActions = api.languages.registerCodeActionProvider('*', codeActions, { providedCodeActionKinds: ['quickfix', 'replace'] });
     };
     state.refreshActions();
     // Match built-in language providers' priority so HTML completions cannot hide review suggestions.
@@ -416,6 +417,7 @@
   }
   function stale(event) {
     if (!session) return;
+    if (session.selection) return close(false, false);
     const saved = session;
     if (!saved.stale) saved.resumeOffset = saved.anchorOffset ?? 0;
     saved.stale = true; ++generation; clearPreview(); revisionMarks.clearMarks();
@@ -487,13 +489,16 @@
     get('save').disabled = !workspace()?.save || !canApply;
     get('save').textContent = session?.stale ? t`更新中....` : t`替换&保存`;
     const blocked = !currentVersion || !!session?.applying;
-    const range = current()?.queueRange || [session?.position ?? 0, session?.position ?? 0];
-    get('prev').disabled = blocked || (session?.position ?? 0) <= 0;
-    get('next').disabled = blocked || (session?.position ?? 0) >= session.items.length - 1;
-    get('position').textContent = session ? `${range[0] === range[1] ? Math.min(range[0] + 1, session.items.length) : `${range[0] + 1}–${range[1] + 1}`} / ${session.items.length}${session.partial ? '+' : ''}` : '';
+    const { position = 0, items = [], partial, selection } = session || {};
+    const [first, last] = selection?.queueRange || [position, position];
+    const number = first === last ? Math.min(first + 1, items.length) : `${first + 1}–${last + 1}`;
+    get('prev').disabled = blocked || position <= 0;
+    get('next').disabled = blocked || position >= items.length - 1;
+    get('position').textContent = session && !selection?.readOnly ? `${number} / ${items.length}${partial ? '+' : ''}` : '';
   }
   async function open(id, suppliedEditor, focusId, fallbackPosition = 0, requestData = null) {
     const provider = providers.get(id), target = suppliedEditor || window.mewWorkbench?.editor || window.readerMonaco?.editor;
+    if (!requestData && !focusId) requestData = provider?.menuRequest?.(target);
     const placement = provider?.presentation?.({ editor: target, request: requestData });
     if (placement?.host && placement.host !== window.ReplacementReview) return placement.host.open(id, target, focusId, fallbackPosition, requestData);
     close(false); noticeLayout = placement;
@@ -507,7 +512,7 @@
     get('title').textContent = provider?.label || t`审阅`; get('options').replaceChildren(); get('comparison').replaceChildren(); controls();
     if (!provider || !target?.getModel() || provider.available?.(target) === false) { message(t`编辑器或审阅文档尚未就绪。`); place(); return; }
     bindSuggestions(target);
-    if (provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
+    if (!requestData?.snapshot?.selection?.readOnly && provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
     if (placement?.side !== 'pdf') {
       target.getDomNode()?.ownerDocument.defaultView.readerMonaco?.showSource?.();
       mount(target);
@@ -546,8 +551,7 @@
       if (request !== generation || providers.get(id) !== provider) return;
       if (target.getModel() !== model || !contextCurrent(provider, context)) { stale(); return; }
       const { items, choices, selection } = validateCandidates(result, snapshot?.choices);
-      let found = items.findIndex(item => item.id === focusId);
-      if (selection && !requestData?.candidateId) found = selection.queueRange[0];
+      const found = selection?.queueRange[0] ?? items.findIndex(item => item.id === focusId);
       Object.assign(session, { items, selection,
         position: found >= 0 ? found : Math.max(0, Math.min(fallbackPosition, items.length - 1)),
         choices, partial: !!(result.partial || snapshot?.partial) });
@@ -565,14 +569,15 @@
       clearPreview(); revisionMarks.clearMarks();
     }
     const peer = opposite(session);
-    panel.hidden = false;
-    session.content = session.provider.content?.(session, item) || {};
+    session.content = session.provider.content?.(session, item, peer?.side === 'pdf') || {};
+    panel.hidden = !!session.content.hidden;
     const content = session.content;
     let previewEnabled = false;
     try { previewEnabled = !session.stale && localStorage.getItem(previewKey) === 'true'; } catch {}
     get('apply').setAttribute('aria-pressed', String(previewEnabled));
     if (!session.stale && !session.partial) editorSuggestions.get(editor)?.refreshActions();
     get('options').replaceChildren(); controls();
+    get('prev').parentElement.hidden = !!content.readOnly;
     message(content.message || ''); comparison(content.comparison);
     get('title').textContent = content.title || session.provider.label;
     for (const name of ['advance', 'expanded', 'all']) get(name).hidden = content[name] === false;
@@ -598,11 +603,24 @@
     if (!mirrored && peer) peer.host.mirror(session, { ...peer.request, mirror: true, snapshot: { ...session } });
   }
   function comparison(rows = []) {
-    get('comparison').replaceChildren(...rows.map(row => element('div', {}, ...(row.label ? [`${row.label}: `] : []),
-      ...(row.parts || []).map(part => element(part.changed ? 'mark' : 'span', {
-        textContent: part.text, ...(part.changed && part.source && session?.provider.selectComparison ? {
-          style: 'cursor:pointer', onclick: () => { if (valid()) session.provider.selectComparison(session.context, part); }
-        } : {}) })))));
+    get('comparison').replaceChildren();
+    get('comparison').classList.toggle('has-bold', rows.some(row => row.parts?.some(part => part.bold)));
+    for (const row of rows) {
+      const line = document.createElement('div');
+      if (row.label) line.append(`${row.label}: `);
+      for (const part of row.parts || []) {
+        const span = document.createElement(part.changed ? 'mark' : 'span');
+        span.textContent = part.text;
+        if (part.bold) span.style.fontWeight = 'bold';
+        if (part.italic) span.style.fontStyle = 'italic';
+        if (part.changed && part.source && session?.provider.selectComparison) {
+          span.style.cursor = 'pointer';
+          span.onclick = () => { if (valid()) session.provider.selectComparison(session.context, part); };
+        }
+        line.append(span);
+      }
+      get('comparison').append(line);
+    }
   }
   function showNotice({ title = '', message: text, comparison: rows, anchor, layout }) {
     if (layout?.host && layout.host !== window.ReplacementReview) return layout.host.showNotice({ title, message: text, comparison: rows, anchor, layout });
@@ -622,8 +640,8 @@
       const previousSource = session.context.request?.notice?.source, source = request?.notice?.source;
       const sameSelection = source && previousSource && ['index', 'start', 'end'].every(key => source[key] === previousSource[key]);
       session.context.request = { ...session.context.request, ...request, side: session.context.request?.side };
-      if (sameSelection && (sameInteraction || current()?.selection) || sameInteraction && session.provider.containsSelection?.(current(), request)) { place(target); return; }
-      const at = request?.candidateId ? session.items.findIndex(item => item.id === focusId) : -1;
+      if (sameInteraction && (sameSelection || session.provider.containsSelection?.(current(), request))) { place(target); return; }
+      const at = !session.selection && request?.candidateId ? session.items.findIndex(item => item.id === focusId) : -1;
       if (at >= 0) { if (at !== session.position) { session.position = at; render(true); } else place(target); return; }
     }
     if (lastRequest?.controller && lastRequest.id === id && lastRequest.editor === target && lastRequest.focusId === focusId) return;
@@ -648,18 +666,20 @@
     } catch (error) { if (session === saved && request === generation) { clearPreview(); message(error.message); } }
   }
   async function apply(all) {
-    const saved = session, model = saved?.context.model, position = saved?.position;
+    const saved = session, model = saved?.context.model;
     if (saved?.waitingApply) return;
     if (saved?.refreshTask || saved?.stale && !composing)
       await (saved.waitingApply = refreshAfterEdit(saved)).finally(() => { saved.waitingApply = null; });
     if (session !== saved || !valid()) return;
     if (!current() || !saved.provider.apply || saved.applying) return;
+    const { position, selection } = saved;
     saved.applying = true; controls();
     try {
       // Providers receive candidate data; session lifecycle remains owned here.
       const result = await saved.provider.apply({ ...saved, item: current(saved), context: { ...saved.context } }, all);
       if (session !== saved) return true;
       if (result.offset !== undefined) {
+        saved.selection = undefined;
         saved.resumeOffset = result.offset; saved.stale = true;
         if (result.position !== undefined) { saved.position = result.position; panelMoved = false; }
         render(true);
@@ -681,7 +701,7 @@
       return true;
     } catch (error) {
       if (session !== saved) return;
-      saved.position = position; saved.stale = false;
+      saved.position = position; saved.selection = selection; saved.stale = false;
       if (model.getValue() !== saved.context.source) stale();
       else render(true);
       message(error.message);
@@ -690,7 +710,11 @@
   function navigate(direction) {
     if (!valid() || session.applying) return;
     const next = session.position + direction;
-    if (next >= 0 && next < session.items.length) { session.position = next; render(); }
+    if (next >= 0 && next < session.items.length) {
+      session.selection = undefined;
+      session.position = next;
+      render();
+    }
   }
   function queuePlace() {
     if (!panel.hidden && placementFrame === null) placementFrame = requestAnimationFrame(() => {
@@ -755,14 +779,17 @@
     event.preventDefault();
   };
   get('close').onclick = close;
-  get('switch').onclick = () => {
-    if (!valid()) return;
+  get('switch').onclick = () => switchSide();
+  function switchSide(editor, notice) {
+    if (!valid()) return false;
+    if (editor && (session.context.editor !== editor || !notice || session.context.request?.notice?.source !== notice.source)) return false;
     const peer = opposite(session)?.host.window;
-    if (!peer || peer.closed) return;
+    if (!peer || peer.closed) return false;
     peer.name ||= `mew-review-${crypto.randomUUID()}`;
     window.open('', peer.name)?.focus();
     peer.document.querySelector('.replacement-review [data-switch]')?.focus({ preventScroll: true });
-  };
+    return true;
+  }
   document.getElementById('reviewBtn')?.addEventListener('click', () => void open('pdf-ocr', window.PdfSelection?.editor));
   get('prev').onclick = () => void navigate(-1);
   get('next').onclick = () => void navigate(1);
@@ -810,7 +837,7 @@
     const returning = event.returningToWindow = returningToWindow || !document.hasFocus();
     returningToWindow = false;
     if (panel.hidden || returning || event.composedPath().includes(panel)) return;
-    if (event.target.closest?.('.lightBulbWidget, [class*="codicon-gutter-lightbulb"], .action-widget')) return;
+    if (event.composedPath()[0].closest?.('.lightBulbWidget, [class*="codicon-gutter-lightbulb"], .action-widget, .monaco-menu')) return;
     const position = session?.context.editor.getTargetAtClientPoint(event.clientX, event.clientY)?.position;
     const api = session?.context.editor.getDomNode()?.ownerDocument.defaultView.monaco;
     if (position && session.anchor && api?.Range.containsPosition(session.anchor, position)) return;
@@ -826,7 +853,7 @@
   window.addEventListener('pagehide', () => { close(); view?.dispose(); for (const state of editorSuggestions.values()) state.dispose(); });
   window.ReplacementReview = {
     window,
-    open, openForSelection, showNotice, close, bindSuggestions, refreshMenu: updateMenu,
+    open, openForSelection, switchSide, showNotice, close, bindSuggestions, refreshMenu: updateMenu,
     mirror(saved, request) {
       if (session?.provider.id === saved.provider.id && session.context.editor === saved.context.editor && session.context.model === saved.context.model) {
         ++generation; clearTimeout(manualTimer);

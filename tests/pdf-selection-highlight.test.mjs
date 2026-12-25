@@ -325,7 +325,8 @@ test('selections include missing text at both boundaries in either direction', (
         assert.equal(pdf.slice(hit.start, hit.end), expected, `${selected}, reverse=${reverse}, marked=${marked}`);
         if (!reverse) {
           const notice = { html: selected, pdf: expected, source: { index: source, start: at, end: at + selected.length } };
-          const edits = reviewCandidates(source, { selected: true, items: [{ sourceStart: at,
+          const changes = pdfApi.reviewRanges(pdfApi.comparisonIndex(notice));
+          const edits = reviewCandidates(source, { changes, items: [{ sourceStart: at,
             sourceEnd: at + selected.length, comparison: notice, selection: true }] }).flatMap(item => item.options[0].edits);
           assert.equal(engineWindow.PdfSelectionDiff.applyTextEdits(html, edits), html.replace(selected, expected));
         }

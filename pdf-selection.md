@@ -291,11 +291,11 @@ corresponding HTML source in Monaco. Tags and decoded entities retain their
 original source offsets, including selections spanning inline formatting or PDF
 pages. The same contextual matching handles repeated phrases and small OCR
 differences; an ambiguous or missing match leaves Monaco's selection unchanged.
-PDF selections also show the comparison popup when the readings differ.
-When a selected passage differs, the whole passage stays selected and highlighted.
-The popup shows the complete HTML and PDF readings with every mismatch marked,
-including differences far apart in the selection. Replace applies the selected
-passage's text corrections together as one undoable edit, retaining HTML markup.
+Web review popups in either pane show both readings, queue navigation and replacement controls for selections containing differences. In VS Code, source selections open a native Hover without queue navigation. Follow its PDF link to open the review popup at the mapped PDF selection. Previous and next remain available in the popup.
+With “Show popup for all selections” enabled, the PDF popup shows formatted HTML for matching text. For matching text, the separate HTML window and VS Code hover offer a link to the PDF when OCR text is available. Review menu actions reuse the current selection comparison when available and otherwise open the document queue.
+Each row preserves the bold and italic styles of its source. Replace and save
+applies the selected corrections and their matching patterns throughout the
+current file in one undoable edit. Use the arrows to move from the selection to individual differences.
 With Monaco attached, the popup stays inside the source pane (including its
 separate window), so it does not cover the scanned words. The "Replace with PDF
 text" button applies the embedded PDF text to the mapped source range as one

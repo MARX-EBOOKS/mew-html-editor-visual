@@ -28,7 +28,7 @@
   let preparationTask = null, lastInteraction = 0, lastIndexYield = 0, lastEdit = -Infinity;
   let activeEditor = null, syncingPdf = false, contexts = [], locationSearch = null, scrolled = false, positioned = false;
   let reviewPointer = null, defaultPointer = null;
-  let viewer = null, revision = 0, timer, stopped = false, hooking = false, diffHighlight = true, sourceDiffHighlight = true, selectionHighlight = true;
+  let viewer = null, revision = 0, timer, stopped = false, hooking = false, diffHighlight = true, sourceDiffHighlight = true, selectionHighlight = true, allSelectionPopups = false;
   let preferenceWrites = Promise.resolve(), selectionRevision = 0, notifiedSelection = -1, interactionId = 0;
   try {
     const response = await fetch('/api/reader/settings');
@@ -37,6 +37,7 @@
       diffHighlight = settings.diffHighlight !== false;
       sourceDiffHighlight = (settings.sourceDiffHighlight ?? settings.diffHighlight) !== false;
       selectionHighlight = settings.selectionHighlight !== false;
+      allSelectionPopups = settings.allSelectionPopups === true;
       for (const key of ['italic', 'bold']) review.setFontEnabled(settings[`${key}Detection`] !== false, key, false);
       window.ReplacementReview.refreshMenu();
     }
@@ -136,6 +137,11 @@
       window.ReplacementReview.refreshMenu();
       if (selectionHighlight) queueWarm();
     },
+    get allSelectionPopups() { return allSelectionPopups; },
+    setAllSelectionPopups(value) {
+      allSelectionPopups = value;
+      savePreference('allSelectionPopups', value, t`无法保存选区弹窗设置`);
+    },
     get selectionEnabled() { return selectionHighlight; },
     stop() {
       stopped = true;
@@ -208,6 +214,7 @@
         after: decode(entry.after || "").slice(0, 160), index: entry.index, start, end: start + value.length,
         marked: entry.marked, difference: entry.difference, pdfRange: entry.pdfRange };
     }).filter(entry => entry.text || entry.marked);
+    api.selectionNotice = null;
     status.differences = [];
     locationSearch = null;
     scrolled = positioned = false;
@@ -286,6 +293,7 @@
       if (subscription) cleanup.push(() => subscription.dispose());
     }
     const click = editor.onMouseUp?.(event => {
+      if (event.event?.rightButton && !editor.getSelection().isEmpty()) return;
       if (event.target?.position && event.target.type !== 9) {
         ++interactionId;
         read({ position: event.target.type === 6 && !event.target.detail?.injectedText
@@ -497,7 +505,7 @@
       }
       return;
     }
-    if (event?.type === 'pointerup') return;
+    if (event?.type === 'pointerup' && !viewer.container.contains(event.target)) return;
     const range = native.getRangeAt(0), chunks = [], scope = sourcePages();
     const ancestor = range.commonAncestorContainer;
     const page = (ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement)?.closest(".page");
@@ -508,11 +516,13 @@
       if (scope && !scope.includes(Number(div.dataset.pageNumber))) return;
       const index = layerIndex(div);
       if (!index) continue;
-      let start = 0, end = index.raw.length;
-      for (const part of index.parts) {
-        if (range.startContainer === part.node) start = part.start + range.startOffset;
-        if (range.endContainer === part.node) end = part.start + range.endOffset;
-      }
+      const { startContainer, endContainer } = range;
+      const intersects = part => range.intersectsNode(part.node);
+      const first = index.parts.find(startContainer.nodeType === Node.TEXT_NODE ? part => part.node === startContainer : intersects);
+      const last = index.parts.findLast(endContainer.nodeType === Node.TEXT_NODE ? part => part.node === endContainer : intersects);
+      if (!first && layer.contains(startContainer) || !last && layer.contains(endContainer)) continue;
+      const start = first?.node === startContainer ? first.start + range.startOffset : first?.start ?? 0;
+      const end = last?.node === endContainer ? last.start + range.endOffset : last?.end ?? index.raw.length;
       if (start !== end) chunks.push({ div, index, start: Math.min(start, end), end: Math.max(start, end) });
     }
     if (!chunks.length) return;
@@ -600,7 +610,7 @@
   }
   function nativeBoxes(div, queries, targets = [], markers = false) {
     const index = layerIndex(div);
-    if (!index) return { boxes: [], count: 0, pending: true };
+    if (!index) return { boxes: [], notices: [], count: 0, pending: true };
     const { hits, focusHit } = index.locateLayer(queries, targets);
     const result = review.highlights.measureHighlights(div, index, hits, focusHit, markers);
     // Reuse the confirmed PDF item when its counterpart has no measurable text.
@@ -650,11 +660,13 @@
     // Publish mapping data only. The review adapter chooses where and how to show it.
     const editor = currentEditor(), model = editor?.getModel(), selected = selectionRevision;
     if (notices.length) setTimeout(function publish() {
-      if (!selectionHighlight || (!diffHighlight && !sourceDiffHighlight && !notices[0].missing) || stopped || selected !== selectionRevision || notifiedSelection === selected
+      if (!selectionHighlight || stopped || selected !== selectionRevision || notifiedSelection === selected
         || div && !div.isConnected || painted && (!painted.node.isConnected || review.highlights.getHighlight(div, pointer) !== painted)) return;
       // Opening review selects its candidate; wait until the user's drag ends.
       if (selecting) { pendingDifference = publish; return; }
       notifiedSelection = selected;
+      notices[0].anchorElement = div;
+      api.selectionNotice = notices[0];
       const box = notices[0].box, page = div?.getBoundingClientRect();
       const anchor = box && { left: page.left + box.x * page.width, top: page.top + box.y * page.height,
         bottom: page.top + (box.y + box.h) * page.height };

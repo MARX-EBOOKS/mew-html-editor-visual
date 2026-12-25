@@ -95,7 +95,7 @@ test('Monaco popup groups selected word edges, keeps single characters within th
       assert.ok(await page.locator('.fixture-selected-context > div').count() >= initial.selectedCount,
         'every selected PDF text range is painted');
       await popup.locator('[data-next]').click();
-      const afterNext = first === last ? `${first + 2}` : `${first + 1}–${last + 1}`;
+      const afterNext = first + 2;
       assert.equal(await popup.locator('[data-position]').textContent(), `${afterNext} / ${initial.count}`,
         'next advances within the character batch');
       await page.evaluate(() => { ReplacementReview.close(false, false); return fixtureReview.open(); });
@@ -119,7 +119,11 @@ test('Monaco popup groups selected word edges, keeps single characters within th
           status: document.querySelector('[data-status]').textContent, selected: document.querySelector('[data-position]').textContent }))));
         throw error;
       });
-      await page.waitForFunction(() => document.querySelector('[data-save]')?.disabled === false);
+      const nextLine = selectedCount === 1 ? 3 : 5;
+      await page.waitForFunction(line => fixtureReview.editor.getSelection().startLineNumber === line
+        && !document.querySelector('.replacement-review [data-save]').disabled, nextLine, { timeout: 5000 });
+      assert.equal(await popup.isVisible(), true);
+      assert.equal(await popup.locator('[data-status]').textContent(), '文字不一致');
       assert.equal(await readFile(path.join(fixture, 'a.html'), 'utf8'), initial.expected, 'one click replaces and saves only the selected group');
       await page.evaluate(() => { ReplacementReview.close(); fixtureReview.editor.trigger('test', 'undo'); });
       await page.waitForFunction(() => fixtureReview.editor.getValue() === fixtureReview.original);

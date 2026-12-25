@@ -3,6 +3,18 @@ const t = typeof module === "object" && module.exports ? require("../i18n.js") :
 if (typeof module === 'object' && module.exports) {
   const vscode = require('vscode');
   const { sameUri, validateReviewEdits, reviewDecorationGroups } = require('../reader-core.cjs');
+  function selectionRequest(reader, document, range) {
+    if (range.isEmpty || !reader.panel || !sameUri(document.uri, reader.current?.uri)
+      || !sameUri(reader.current.volume.pdfUri, reader.panelPdfUri)) return;
+    return { model: document.uri.toString(true), version: document.version,
+      range: { startLineNumber: range.start.line + 1, startColumn: range.start.character + 1,
+        endLineNumber: range.end.line + 1, endColumn: range.end.character + 1 } };
+  }
+  module.exports.openPdf = reader => {
+    const editor = vscode.window.activeTextEditor;
+    const request = editor && selectionRequest(reader, editor.document, editor.selection);
+    return request ? vscode.commands.executeCommand('mewReader:mew.pdf-difference', request) : reader.open();
+  };
   module.exports.register = reader => vscode.commands.registerCommand('mewReader:mew.pdf-difference', async request => {
     const { panel, pdfSource } = reader;
     if (!panel) {
@@ -93,6 +105,14 @@ if (typeof module === 'object' && module.exports) {
     }), vscode.languages.registerCodeActionsProvider(selector, {
       provideCodeActions(document, range) {
         const actions = [];
+        const active = vscode.window.activeTextEditor;
+        const selection = active?.document === document && active.selection.contains(range) ? active.selection : range;
+        const request = selectionRequest(reader, document, selection);
+        if (request) {
+          const title = t`查看PDF`, value = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+          value.command = { command: 'mewReader:mew.pdf-difference', title, arguments: [request] };
+          actions.push(value);
+        }
         for (const { plan, index } of matches(document, document.offsetAt(range.start), document.offsetAt(range.end))) {
           const label = plan.title || plan.edits.map(value => value.text || t`删除此处文字`).join('、');
           for (const [action, title] of [['apply', label], ['preview', t`预览替换`]]) {
@@ -143,9 +163,11 @@ if (typeof module === 'object' && module.exports) {
       void (async () => {
         if (disposed || reader.panel !== panel) return;
         if (message.type === 'reviewPreference') {
-          if (!['diffHighlight', 'sourceDiffHighlight', 'selectionHighlight', 'italicDetection', 'boldDetection', 'textDetection'].includes(message.key)
+          if (!['diffHighlight', 'sourceDiffHighlight', 'selectionHighlight', 'allSelectionPopups', 'italicDetection', 'boldDetection', 'textDetection'].includes(message.key)
             || typeof message.value !== 'boolean') return;
-          const write = () => reader.context.globalState.update('mewReader.pdfReviewSettings', {
+          const write = () => message.key === 'allSelectionPopups'
+            ? vscode.workspace.getConfiguration('mewReader').update(message.key, message.value, vscode.ConfigurationTarget.Global)
+            : reader.context.globalState.update('mewReader.pdfReviewSettings', {
             ...reader.context.globalState.get('mewReader.pdfReviewSettings', {}), [message.key]: message.value });
           return preferenceWrite = preferenceWrite.then(write, write);
         }
@@ -399,12 +421,7 @@ if (typeof module === 'object' && module.exports) {
   const fields = Object.create(null);
   const get = name => fields[name] ||= panel.querySelector(`[data-${name}]`);
   function message(text) { get('status').textContent = text; get('status').hidden = !text; }
-  function current() {
-    if (!session) return;
-    const { selection, position, items } = session, item = items[position];
-    const range = selection?.queueRange;
-    return range && !item?.font && position >= range[0] && position <= range[1] ? selection : item;
-  }
+  function current(state = session) { return state?.selection || state?.items?.[state.position]; }
   function bindSuggestions(editor, provide, plans) {
     editor.bindReviewSuggestions(provide, () => session?.context.editor === editor && valid() ? session : null, plans);
   }
@@ -473,6 +490,7 @@ if (typeof module === 'object' && module.exports) {
   }
   function stale(event) {
     if (!session) return;
+    if (session.selection) return close(false, false);
     ++generation;
     const saved = session;
     // Native document changes use offsets in the previous source.
@@ -548,16 +566,17 @@ if (typeof module === 'object' && module.exports) {
     const item = current(), blocked = !valid() || session.action === 'apply';
     const ready = !blocked && item && !session.action;
     const canApply = ready && session.provider.apply && session.content?.apply !== false;
+    get('preview-diff').hidden = !!session?.content?.readOnly;
     get('preview-diff').disabled = !ready;
     get('all').disabled = !canApply;
     get('save').disabled = !window.readerMonaco?.save || !canApply;
     get('save').textContent = session?.stale ? t`更新中....` : t`替换&保存`;
-    const { position = 0, items = [], partial } = session || {};
+    const { position = 0, items = [], partial, selection } = session || {};
+    const [first, last] = selection?.queueRange || [position, position];
+    const number = first === last ? Math.min(first + 1, items.length) : `${first + 1}–${last + 1}`;
     get('prev').disabled = blocked || position <= 0;
     get('next').disabled = blocked || position >= items.length - 1;
-    const [first, last] = item?.queueRange || [position, position];
-    const label = first === last ? Math.min(first + 1, items.length) : `${first + 1}–${last + 1}`;
-    get('position').textContent = session ? `${label} / ${items.length}${partial ? '+' : ''}` : '';
+    get('position').textContent = session && !selection?.readOnly ? `${number} / ${items.length}${partial ? '+' : ''}` : '';
   }
   function subscribe(target, event, callback) {
     const listener = target[event]?.(callback);
@@ -565,6 +584,7 @@ if (typeof module === 'object' && module.exports) {
   }
   async function open(id, suppliedEditor, focusId, fallbackPosition = 0, requestData = null) {
     const provider = providers.get(id), target = suppliedEditor || window.readerMonaco.editor;
+    if (!requestData && !focusId) requestData = provider?.menuRequest?.(target);
     const placement = provider?.presentation?.({ editor: target, request: requestData });
     close(false); noticeLayout = placement;
     lastRequest = { id, editor: target, focusId };
@@ -575,7 +595,7 @@ if (typeof module === 'object' && module.exports) {
     controls();
     if (!provider || !target?.getModel() || provider.available?.(target) === false) { message(t`编辑器或审阅文档尚未就绪。`); place(); return; }
     bindSuggestions(target);
-    if (provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
+    if (!requestData?.snapshot?.selection?.readOnly && provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
     const request = ++generation, controller = lastRequest.controller = new AbortController();
     const model = target.getModel(), snapshot = target.document.snapshot, { source, version } = snapshot;
     const context = { ...requestData?.snapshot?.context, editor: target, model, source, version,
@@ -602,8 +622,7 @@ if (typeof module === 'object' && module.exports) {
       if (target.getModel() !== model || model.getValue() !== source || model.getVersionId?.() !== version
         || (provider.isCurrent && !provider.isCurrent(context))) { stale(); return; }
       const queue = validateCandidates(result);
-      queue.position = requestData?.candidateId ? undefined : queue.selection?.queueRange[0];
-      queue.position ??= queue.positions.get(focusId) ?? Math.max(0, Math.min(fallbackPosition, queue.items.length - 1));
+      queue.position = queue.selection?.queueRange[0] ?? queue.positions.get(focusId) ?? Math.max(0, Math.min(fallbackPosition, queue.items.length - 1));
       queue.partial ||= !!snapshot?.partial;
       Object.assign(session, queue);
       render(!!requestData);
@@ -620,6 +639,7 @@ if (typeof module === 'object' && module.exports) {
     panel.hidden = false;
     get('title').textContent = content.title || session.provider.label;
     get('all').hidden = content.all === false;
+    get('prev').parentElement.hidden = !!content.readOnly;
     message(content.message || '');
     comparison(content.comparison);
     controls();
@@ -635,44 +655,27 @@ if (typeof module === 'object' && module.exports) {
     } else session.provider.onClose?.(session.context);
     place(editor);
   }
-  function hoverContent(provider, context, item, items, content = provider.content({ context, items }, item)) {
+  function showHover(provider, context, item, items, focus = false) {
     const { editor, model } = context;
-    const command = `${editor.getId()}:mew.pdf-difference`;
-    const request = { model: model.uri.toString(), version: model.getVersionId(), id: item.id };
-    if (item.selection) request.selection = { html: item.comparison.html, pdf: item.comparison.pdf,
-      start: item.sourceStart, end: item.sourceEnd, missing: item.missing };
-    const link = (label, data) => `[${label}](command:${command}?${encodeURIComponent(JSON.stringify([data]))})`;
-    const escape = text => text.replace(/[\\`*_{}\[\]()#+.!<>|~-]/g, '\\$&');
-    const isTrusted = { enabledCommands: [command] };
-    if (item.missing) return { value: `${link('PDF:', request)} ${content.message}`, isTrusted };
-    const rows = content.comparison.map(row => {
-      let text = row.parts.map(part => part.text).join('');
-      if (!item.font) text = JSON.stringify(text.trim() ? text : '');
-      return `${row.label === 'PDF' ? link('PDF:', request) : row.label + ':'} ${escape(text)}`;
-    });
-    if (content.apply) rows.push(link(t`替换&保存`, { ...request, save: true }));
-    return { value: rows.join('\n\n'), isTrusted };
-  }
-  function showHover(provider, context, item, items, source = { start: item.sourceStart, end: item.sourceEnd }, focus = false) {
-    const content = provider.content({ context, items }, item);
-    const hover = [hoverContent(provider, context, item, items, content)];
-    for (const value of items) {
-      if (value === item || !value.font) continue;
-      if (value.sourceStart < source.end && value.sourceEnd > source.start)
-        hover.push(hoverContent(provider, context, value, items));
-    }
-    context.editor.showReviewHover(content.range, hover, focus);
+    editor.showReviewHover(provider.content({ context, items }, item).range,
+      [window.PdfReviewProvider.sourceHover(item, model, `${editor.getId()}:mew.pdf-difference`)], focus);
   }
   function comparison(rows = []) {
     get('comparison').replaceChildren();
+    get('comparison').classList.toggle('has-bold', rows.some(row => row.parts?.some(part => part.bold)));
     for (const row of rows) {
       const line = document.createElement('div');
       if (row.label) line.append(`${row.label}: `);
       for (const part of row.parts || []) {
-        const span = document.createElement(part.changed ? 'mark' : 'span'); span.textContent = part.text; line.append(span);
+        const span = document.createElement(part.changed ? 'mark' : 'span');
+        span.textContent = part.text;
+        if (part.bold) span.style.fontWeight = 'bold';
+        if (part.italic) span.style.fontStyle = 'italic';
         if (part.changed && part.source && session?.provider.selectComparison) {
-          span.style.cursor = 'pointer'; span.onclick = () => { if (valid()) session.provider.selectComparison(session.context, part); };
+          span.style.cursor = 'pointer';
+          span.onclick = () => { if (valid()) session.provider.selectComparison(session.context, part); };
         }
+        line.append(span);
       }
       get('comparison').append(line);
     }
@@ -694,14 +697,12 @@ if (typeof module === 'object' && module.exports) {
         && source.start === previousSource.start && source.end === previousSource.end;
       session.context.request = { ...session.context.request, ...request, side: session.context.request?.side };
       if (sameInteraction && (sameSelection || session.provider.containsSelection?.(current(), request))) { place(target); return; }
-      const at = session.positions?.get(focusId);
-      if (at !== undefined && (request?.candidateId || sameSelection && session.selection)) {
+      const at = !session.selection && request?.candidateId ? session.positions?.get(focusId) : undefined;
+      if (at !== undefined) {
         if (at === session.position) return place(target);
         session.position = at;
         return render(true);
       }
-      // A broader selected passage can contain the current character candidate.
-      if (sameSelection && session.selection && session.provider.containsSelection?.(current(), request)) { place(target); return; }
     }
     if (lastRequest?.controller && lastRequest.id === id && lastRequest.editor === target && lastRequest.focusId === focusId) return;
     return open(id, target, focusId, 0, request);
@@ -718,12 +719,13 @@ if (typeof module === 'object' && module.exports) {
   async function apply(all) {
     const saved = session, owner = window.readerMonaco;
     if (!saved || get(all ? 'all' : 'save').disabled || !valid()) return;
-    const { context, position, items } = saved, { editor, model } = context;
+    const { context, position, items, selection } = saved, { editor, model } = context;
     saved.action = 'apply';
     controls();
     try {
       const result = await saved.provider.apply({ item: current(), items, position, context }, all);
       if (session !== saved) return;
+      saved.selection = undefined;
       saved.resumeOffset = result.offset;
       saved.stale = true;
       if (result.position !== undefined) { saved.position = result.position; panelMoved = false; }
@@ -748,6 +750,7 @@ if (typeof module === 'object' && module.exports) {
       if (session !== saved) return;
       if (saved.action === 'apply') {
         saved.position = position;
+        saved.selection = selection;
         saved.stale = false;
         if (model.getValue() !== context.source) stale();
         else render(true);
@@ -758,7 +761,11 @@ if (typeof module === 'object' && module.exports) {
   function navigate(direction) {
     if (!valid() || session.action === 'apply') return;
     const next = session.position + direction;
-    if (next >= 0 && next < session.items.length) { session.position = next; render(); }
+    if (next >= 0 && next < session.items.length) {
+      session.selection = undefined;
+      session.position = next;
+      render();
+    }
   }
   function queuePlace() {
     if (!panel.hidden && placementFrame === null) placementFrame = requestAnimationFrame(() => {
@@ -820,7 +827,7 @@ if (typeof module === 'object' && module.exports) {
   };
   get('switch').onclick = () => {
     const item = current();
-    if (item) showHover(session.provider, session.context, item, session.items, undefined, true);
+    if (item) showHover(session.provider, session.context, item, session.items, true);
     else lastRequest?.editor.focus();
   };
   get('close').onclick = () => close();
@@ -850,7 +857,7 @@ if (typeof module === 'object' && module.exports) {
   document.fonts?.addEventListener('loadingdone', queuePlace);
   window.addEventListener('pagehide', () => close(false, false));
   window.ReplacementReview = {
-    open, openForSelection, showNotice, close, bindSuggestions, hoverContent, showHover, refreshMenu: updateMenu, refreshPresentation: queuePlace,
+    open, openForSelection, showNotice, close, bindSuggestions, showHover, refreshMenu: updateMenu, refreshPresentation: queuePlace,
     isOpenFor(id, target) { return lastRequest?.id === id && lastRequest.editor === target; },
     invalidate(id, changed = () => true) { if (session?.provider.id === id && changed(session.context)) stale(); },
     register(provider) {

@@ -26,7 +26,8 @@ function pdfHtml(webview, context, pdfUri) {
     fonts: slash(at("vendor", "pdfjs", "standard_fonts")),
     wasm: slash(at("vendor", "pdfjs", "wasm")),
     images: slash(at("vendor", "pdfjs", "web", "images")),
-    reviewSettings: context.globalState.get("mewReader.pdfReviewSettings", {}),
+    reviewSettings: { ...context.globalState.get("mewReader.pdfReviewSettings", {}),
+      allSelectionPopups: vscode.workspace.getConfiguration("mewReader").get("allSelectionPopups", false) },
     displaySettings: context.globalState.get("mewReader.pdfDisplaySettings.v1", {})
   };
   const encoded = escapeHtml(JSON.stringify(config));
@@ -245,14 +246,15 @@ class ReaderController {
       this.sync(editor.document.uri).catch(this.report);
     }));
     restorePdfTabs(context, this);
+    const review = require("./pdfdiff/replacement-review.js");
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(PDF_PANEL_VIEW_TYPE, this, {
       supportsMultipleEditorsPerDocument: false, webviewOptions: { retainContextWhenHidden: true }
     }),
-      require("./pdfdiff/replacement-review.js").register(this),
-      vscode.commands.registerCommand("mewReader.openPdf", () => this.open()),
+      review.register(this),
+      vscode.commands.registerCommand("mewReader.openPdf", () => review.openPdf(this)),
       vscode.commands.registerCommand("mewReader.openPreviousPage", () => openSiblingFile(-1)),
       vscode.commands.registerCommand("mewReader.openNextPage", () => openSiblingFile(1)));
-    for (const id of ["pdf-selection-sync", "pdf-ocr", "pdf-font", "pdf-bold", "pdf-selection", "source-diff"])
+    for (const id of ["pdf-selection-sync", "pdf-all-selections", "pdf-ocr", "pdf-font", "pdf-bold", "pdf-selection", "source-diff"])
       context.subscriptions.push(vscode.commands.registerCommand(`mewReader.toggle.${id}`, async () => {
         if (!this.panel) await this.open();
         return this.panel?.webview.postMessage({ type: "reviewToggle", id });

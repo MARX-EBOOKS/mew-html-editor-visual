@@ -146,7 +146,7 @@ for (const order of [
       assert.deepEqual(result.combined[6].textRanges, ['h'], 'text-only differences remain highlighted');
       assert.deepEqual(result.combined[7].textRanges, [], 'font-only differences create no text decoration');
       assert.ok(result.combined[0].hover.some(value => value.includes('PDF:')));
-      assert.ok(result.combined[0].hover.some(value => value.includes('PDF: 斜体')));
+      assert.ok(result.combined[0].hover.some(value => value.includes('HTML: *heine*') && value.includes('PDF: heine')));
       assert.equal(result.combined[8].carets, 1, 'overlapping font differences preserve the missing-text caret');
       assert.equal(result.combined[0].replaced, '<i>keine</i>', 'text edits retain their original precise range');
       assert.deepEqual(errors, []);
