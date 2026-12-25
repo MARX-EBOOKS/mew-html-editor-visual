@@ -247,6 +247,26 @@ for (const { name, items, expected } of [
   assert.deepEqual(lines, expected.split('\n').map(line => line.replace(/\s+/g, '')));
 });
 
+test('a footnote after a page turn keeps the split body word in one connection', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const left = 'Die Arbeits-', right = 'zeit bestimmt den Wert der Ware.';
+  const note = 'Diese Anmerkung steht am unteren Rand der Seite.';
+  const source = new api.PdfConnections(locator, `<p>${note}</p><p>Die Arbeits${right}</p>`);
+  const raw = `${left}\n${right}\n${note}\n`;
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [1, 2], pages: [
+    { number: 1, start: 0, end: left.length, parts: [] },
+    { number: 2, start: left.length + 1, end: raw.length - 1, breaks: [raw.indexOf(note)], parts: [] }
+  ] });
+  source.getDifferences([target]);
+  const start = source.raw.indexOf('Arbeitszeit'), end = start + 'Arbeitszeit'.length;
+  const hit = source.range(target, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), 'Arbeits-\nzeit');
+  assert.ok(hit.connection && hit.connection.targetEnd <= raw.indexOf(note));
+  const reverse = source.range(target, hit.start, hit.end, true);
+  assert.equal(reverse.connection, hit.connection);
+  assert.deepEqual([reverse.start, reverse.end], [start, end]);
+});
+
 test('ME23 footnotes follow their text through page and layout breaks', async () => {
   const rows = [
     [

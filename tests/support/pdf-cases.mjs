@@ -6,7 +6,7 @@ const api = engine();
 const fixture = async name => JSON.parse(await readFile(new URL('../fixtures/pdf-' + name + '.json', import.meta.url), 'utf8'));
 const cases = new Map(Object.entries(await fixture('regressions')));
 export const capturedNames = [...cases.keys()];
-for (const key of ['04-233', '08-385', '32-018', '32-099', '32-188', '32-198', '32-496', '32-524']) {
+for (const key of ['04-233', '08-385', '32-018', '32-099', '32-188', '32-198', '32-496', '32-524', '34-170']) {
   cases.set('ME' + key, await fixture('selection-me' + key));
 }
 for (const page of await fixture('selection-me32-noise')) cases.set('ME32-' + page.number, page);
@@ -70,7 +70,9 @@ export const readings = {
   'ME32-198': ['Revolutions-Agitations-', 'Revolutions-\nAgitations-'],
   'ME32-496': ['Letzten Dienstag'], 'ME32-524': ['Beste Grüße an Euch alle.'],
   'ME33-006': ['etwas'], 'ME33-027': ['französischen Sektion'], 'ME33-036': ['Smith'],
-  'ME33-049': ['Verteidigung']
+  'ME33-049': ['Verteidigung'],
+  'ME34-170': ['uveličenie svojich naslaždenij... gotov byl dlja vysšago naslaždenija otrečsja',
+    'uvelicenie svojich naslazdenij... gotoy byl dlja vyssago naslazdenija otrecsja']
 };
 
 function checkSelection({ source, target, locator, items }, name) {
@@ -114,6 +116,12 @@ function checkSelection({ source, target, locator, items }, name) {
       const [item] = inside;
       assert.deepEqual([item.sourceStart, item.sourceEnd, api.significantText(item.comparison.pdf)], [start + 3, start + 3, ',']);
     }
+  }
+  if (name === 'ME34-170') {
+    assert.equal(items.some(item => item.missing), false);
+    const line = items.filter(item => item.sourceStart >= start && item.sourceStart < end);
+    assert.deepEqual(Array.from(line, ({ comparison: c }) => c.html + '/' + c.pdf),
+      ['č/c', 'ž/z', 'v/y', 'š/s', 'ž/z', 'č/c']);
   }
   if (name === 'ME33-049') {
     const caret = items.find(item => item.sourceStart === start && item.sourceEnd === start);

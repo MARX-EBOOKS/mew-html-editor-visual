@@ -8,20 +8,38 @@ const foldGlyphs = text => text.normalize('NFKC').replace(/Å¿/g, 's').replace(/Ã
 const significantText = text => foldGlyphs(text).replace(/[\s\-\u00ad\u2010\u2011]/g, '');
 // An aligned interval: text, coordinates and discrepancy metadata travel together.
 class diffIndex {
-  #cachedInconsistent;
   constructor(html, pdf, start = 0, targetStart = 0, changed = html !== pdf, previous) {
     if (previous) Object.assign(this, previous);
     this.html = html; this.pdf = pdf; this.changed = changed;
     this.start = start; this.end = start + html.length;
     this.targetStart = targetStart; this.targetEnd = targetStart + pdf.length;
   }
-  get inconsistent() { return this.changed && (this.#cachedInconsistent ??= significantText(this.html) !== significantText(this.pdf)); }
+  get inconsistent() { return this.changed && significantText(this.html) !== significantText(this.pdf); }
   get sourceEdge() { return this.start + this.html.trimEnd().length; }
   get targetEdge() { return this.targetStart + this.pdf.trimEnd().length; }
   append(html, pdf, end = this.end + html.length, targetEnd = this.targetEnd + pdf.length) {
-    this.#cachedInconsistent = undefined;
     this.html += html; this.pdf += pdf;
     this.end = end; this.targetEnd = targetEnd;
+  }
+  refine() {
+    const parts = this.parts;
+    this.distance = 0; this.parts = [];
+    let a = 0, b = 0;
+    for (let i = 0; i <= parts.length; i++) {
+      const span = parts[i];
+      // Keep punctuation with its surrounding words and leave trailing spaces for the next match.
+      if (span && !/[\p{L}\p{N}]/u.test((span.changed ? parts[i + 1] : span)?.html || '')) continue;
+      const html = this.html.slice(a, span?.changed ? span.sourceEdge : span?.end);
+      const pdf = this.pdf.slice(b, span?.changed ? span.targetEdge : span?.targetEnd);
+      a += html.length; b += pdf.length;
+      if (html === pdf) this.appendPart(html, pdf, false);
+      else {
+        const result = localTextDiff(html, pdf, true, 128);
+        this.distance += result.distance;
+        for (const part of result.parts) this.appendPart(part.html, part.pdf, part.changed);
+      }
+    }
+    return this;
   }
   appendPart(html, pdf, changed) {
     const last = this.parts.at(-1), previous = this.parts.at(-2);
@@ -64,7 +82,7 @@ function mapDiffRange(diff, a, b, reverse = false, marked = false) {
     end: right.changed ? right[mappedEnd] : right[mappedBegin] + Math.min(b, right[stop]) - right[begin] };
 }
 
-function textDiff(left, right, details = false, limit = Infinity, condense = false, update) {
+function textDiff(left, right, details = false, limit = Infinity, condense = false) {
   // A bounded match cannot span more extra characters than its edit limit.
   if (left === right || Number.isFinite(limit) && Math.abs(left.length - right.length) > limit && Math.abs(Array.from(left).length - Array.from(right).length) > limit) {
     const distance = left === right ? 0 : limit + 1;
@@ -76,7 +94,7 @@ function textDiff(left, right, details = false, limit = Infinity, condense = fal
   }
   // Connections condense word runs before the same character refinement used by selections.
   if (condense || !diffComputer || !details && Number.isFinite(limit))
-    return localTextDiff(left, right, details, condense ? limit : details ? Math.min(limit, 128) : limit, undefined, true, update);
+    return localTextDiff(left, right, details, condense ? limit : details ? Math.min(limit, 128) : limit);
   const fallback = details ? localTextDiff(left, right, true, 128) : null;
   if (fallback?.distance <= 128) return fallback;
   try {
@@ -124,7 +142,7 @@ function textDiff(left, right, details = false, limit = Infinity, condense = fal
 const mixedWhitespace = (left, right) => !!left && !!right
   && /\s/u.test(left) !== /\s/u.test(right) && /[\p{L}\p{N}]/u.test(left + right);
 // Detailed unbounded text uses word alignment; bounded/token checks use the edit wavefront.
-function localTextDiff(left, right, details = false, limit = Infinity, equal = (a, b) => a === b, substitutions = true, update) {
+function localTextDiff(left, right, details = false, limit = Infinity, equal = (a, b) => a === b, substitutions = true) {
   const source = left, target = right;
   const wordwise = details && typeof left === 'string' && !Number.isFinite(limit);
   if (wordwise) {
@@ -142,9 +160,11 @@ function localTextDiff(left, right, details = false, limit = Infinity, equal = (
   for (; distance < bound && previous[n - m + distance] !== n; ) {
     const score = ++distance, row = new Int32Array(2 * score + 1).fill(-1);
     const trace = details ? new Uint8Array(row.length) : null;
-    for (let k = Math.max(-score, -m); k <= Math.min(score, n); k++) {
+    // A viable diagonal must still reach n - m within the remaining edit budget.
+    const remaining = bound - score, last = Math.min(score, n, n - m + remaining);
+    for (let k = substitutions ? Math.max(-score, -m, n - m - remaining) : -score; k <= last; k += substitutions ? 1 : 2) {
       // On this diagonal y = x - k, so one stopping point covers both sequence bounds.
-      const at = k + score - 1, end = Math.min(n, m + k);
+      const at = k + score - 1, end = k < n - m ? m + k : n;
       const replace = previous[at], remove = previous[at - 1], insert = previous[at + 1];
       // At equal cost, retain the insertion/deletion path and its exact character matches.
       let x = remove >= 0 && remove < n ? remove + 1 : -1, move = 1;
@@ -163,9 +183,11 @@ function localTextDiff(left, right, details = false, limit = Infinity, equal = (
   if (failed) distance = bound + 1;
   if (!details) return { distance };
   const diff = new diffIndex(typeof source === 'string' ? source : originalA.join(''), typeof target === 'string' ? target : originalB.join(''));
-  diff.parts = failed ? [new diffIndex(diff.html, diff.pdf, 0, 0, true)] : [];
+  diff.parts = [];
+  diff.appendPart(originalA.slice(0, start).join(''), originalB.slice(0, start).join(''), false);
   diff.distance = distance;
-  if (!failed) {
+  if (failed) diff.appendPart(a.join(''), b.join(''), true);
+  else {
     const reversed = [];
     let x = n, k = n - m;
     for (let score = distance; score > 0; score--) {
@@ -176,40 +198,10 @@ function localTextDiff(left, right, details = false, limit = Infinity, equal = (
       reversed.push({ html: move === 2 ? '' : a[previousX], pdf: move === 1 ? '' : b[previousY], changed: true });
       x = previousX; k = previousK;
     }
-    diff.appendPart(originalA.slice(0, start).join(''), originalB.slice(0, start).join(''), false);
     for (const part of reversed.reverse()) diff.appendPart(part.html, part.pdf, part.changed);
-    diff.appendPart(originalA.slice(endA).join(''), originalB.slice(endB).join(''), false);
   }
-  if (!wordwise) return diff;
-  const parts = diff.parts;
-  diff.distance = 0; diff.parts = []; diff.hunks = new Map();
-  let html = '', pdf = '';
-  for (let i = 0; i <= parts.length; i++) {
-    const span = parts[i];
-    html += span?.html || ''; pdf += span?.pdf || '';
-    // Refine through punctuation-only matches instead of using them as word boundaries.
-    if (span && !/[\p{L}\p{N}]/u.test((span.changed ? parts[i + 1] : span)?.html || '')) continue;
-    const a = span ? html.trimEnd().length : html.length, b = span ? pdf.trimEnd().length : pdf.length;
-    const leftText = html.slice(0, a), rightText = pdf.slice(0, b);
-    if (leftText === rightText) diff.appendPart(leftText, rightText, false);
-    else {
-      const last = diff.parts.at(-1), start = last?.end ?? 0, targetStart = last?.targetEnd ?? 0;
-      const outside = update && (start + a <= update.start || start >= update.newEnd);
-      const old = outside && update.previous?.hunks?.get(targetStart);
-      const result = old && old.html === leftText && old.pdf === rightText ? old : localTextDiff(leftText, rightText, true, 128);
-      diff.hunks.set(targetStart, result);
-      diff.distance += result.distance;
-      for (const part of result.parts) diff.appendPart(part.html, part.pdf, part.changed);
-    }
-    html = html.slice(a); pdf = pdf.slice(b);
-    if (span && !span.changed) {
-      let end = 0;
-      while (end < html.length && end < pdf.length && html[end] === pdf[end]) end++;
-      diff.appendPart(html.slice(0, end), pdf.slice(0, end), false);
-      html = html.slice(end); pdf = pdf.slice(end);
-    }
-  }
-  return diff;
+  diff.appendPart(originalA.slice(endA).join(''), originalB.slice(endB).join(''), false);
+  return wordwise ? diff.refine() : diff;
 }
 function changedRange(before, after, equal = (a, b) => a === b) {
   let start = 0, oldEnd = before.length, newEnd = after.length;

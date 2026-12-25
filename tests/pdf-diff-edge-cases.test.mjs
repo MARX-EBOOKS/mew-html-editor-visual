@@ -254,6 +254,23 @@ test('a cross-page gap already reachable by selection is not reported as missing
     && item.comparison.html.includes('omitted')));
 });
 
+test('line endings remain editable when OCR changes a word or drops its last characters', () => {
+  const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const prefix = 'Hier beginnt der erste vollständige Absatz ', next = '\nDies ist der zweite vollständige Absatz.';
+  for (const [html, pdf, tail] of [['Ende.', 'End', ''], ['123', '12', ''], ['Wort', 'Wo-', next],
+    ['am Ende', 'Haus', next], ['Wort', '', '']]) {
+    const source = new api.PdfConnections(locator, prefix + html + tail), raw = prefix + pdf + tail;
+    const target = new api.PdfConnections(locator, { raw, sourcePages: [1], parts: [],
+      pages: [{ start: 0, end: raw.length, breaks: tail ? [raw.indexOf('\n') + 1] : [] }] });
+    source.getDifferences([target]);
+    const items = reviewCandidates(source, { fonts: false, edits: true, text: true, targets: [target] });
+    assert.equal(items.some(item => item.missing), !pdf, html);
+    assert.equal(!!source.missingRange(target, prefix.length, prefix.length + html.length), !pdf, html);
+    const edits = items.flatMap(item => item.options[0].edits);
+    assert.equal(api.applyTextEdits(source.source, edits), pdf ? raw : source.source, html);
+  }
+});
+
 test('numeric-only footnote changes align digit ranges without hiding their values', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const source = new api.PdfConnections(locator, '4 Eigentum ist Diebstahl\n5 Großkordon');
