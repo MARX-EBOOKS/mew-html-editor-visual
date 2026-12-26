@@ -8,11 +8,33 @@ const foldGlyphs = text => text.normalize('NFKC').replace(/Å¿/g, 's').replace(/Ã
 const significantText = text => foldGlyphs(text).replace(/[\s\-\u00ad\u2010\u2011]/g, '');
 // An aligned interval: text, coordinates and discrepancy metadata travel together.
 class diffIndex {
+  missing = false;
   constructor(html, pdf, start = 0, targetStart = 0, changed = html !== pdf, previous) {
+    if (!arguments.length) return;
     if (previous) Object.assign(this, previous);
     this.html = html; this.pdf = pdf; this.changed = changed;
     this.start = start; this.end = start + html.length;
     this.targetStart = targetStart; this.targetEnd = targetStart + pdf.length;
+  }
+  static review(value, missing = value.missing) {
+    if (value instanceof diffIndex && value.missing === missing) return value;
+    const { html, pdf, source, target } = value;
+    const diff = missing ? new diffIndex(html, pdf).markMissing() : textDiff(html, pdf, true);
+    return Object.assign(diff, { source, target });
+  }
+  get reviewParts() {
+    // Missing ranges use document offsets. Rows use offsets within the comparison.
+    return this.missing ? [{ html: this.html, pdf: this.pdf, start: 0, end: this.html.length }] : this.parts;
+  }
+  get reviewRanges() {
+    const value = this.missing ? [] : this.parts.filter(part => part.inconsistent);
+    Object.defineProperty(this, 'reviewRanges', { value });
+    return value;
+  }
+  markMissing(endBias) {
+    this.missing = true;
+    this.anchor = endBias == null ? null : { start: this.targetStart, end: this.targetStart, endBias };
+    return this;
   }
   get inconsistent() { return this.changed && significantText(this.html) !== significantText(this.pdf); }
   get sourceEdge() { return this.start + this.html.trimEnd().length; }
@@ -53,16 +75,22 @@ class diffIndex {
     } else if (last?.changed === changed && !separate) last.append(html, pdf);
     else if (html || pdf) this.parts.push(new diffIndex(html, pdf, last?.end, last?.targetEnd, changed));
   }
-  static between(index, start, end, target, targetStart, targetEnd, previous) {
-    const value = new diffIndex(index.raw.slice(start, end), target.raw.slice(targetStart, targetEnd), start, targetStart, undefined, previous);
-    value.end = end; value.targetEnd = targetEnd;
-    Object.defineProperties(value, { index: { value: index }, target: { value: target } });
-    return value;
+  between(index, start, end, target, targetStart, targetEnd) {
+    Object.defineProperties(this, {
+      index: { value: index, configurable: true }, target: { value: target, configurable: true }
+    });
+    this.start = start; this.end = end;
+    this.targetStart = targetStart; this.targetEnd = targetEnd;
+    this.html = index.raw.slice(start, end);
+    this.pdf = target.raw.slice(targetStart, targetEnd);
+    this.changed = this.html !== this.pdf;
+    return this;
   }
   copy(index, delta, reverse = false) {
+    const copy = Object.assign(new diffIndex(), this);
     return reverse
-      ? diffIndex.between(this.index, this.start, this.end, index, this.targetStart + delta, this.targetEnd + delta, this)
-      : diffIndex.between(index, this.start + delta, this.end + delta, this.target, this.targetStart, this.targetEnd, this);
+      ? copy.between(this.index, this.start, this.end, index, this.targetStart + delta, this.targetEnd + delta)
+      : copy.between(index, this.start + delta, this.end + delta, this.target, this.targetStart, this.targetEnd);
   }
 }
 
@@ -272,11 +300,6 @@ function extendPageRange(from, to, a, x, step, exact = false, word = /^[\p{L}\p{
     && !/[\p{L}\p{N}\p{Pd}]/u.test(to[xx + offset] || '')) { a = aa; x = xx; }
   return extendPageRange(from, to, a, x, step, true);
 }
-function comparisonIndex(value) {
-  if (!value.comparisonDiff || value.comparisonDiff.html !== value.html || value.comparisonDiff.pdf !== value.pdf)
-    value.comparisonDiff = textDiff(value.html, value.pdf, true);
-  return value.comparisonDiff;
-}
 const ready = window.PdfSelectionOptions?.nativeEditor ? Promise.resolve() : import("/monaco/esm/vs/editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js")
     .then(({ DefaultLinesDiffComputer }) => diffComputer = new DefaultLinesDiffComputer())
     .catch(() => null);
@@ -388,5 +411,5 @@ function findMatches(index, queries, haystack = index.normalized, {
   return !fuzzy && !anchors && !contextual
     ? findMatches(index, queries, haystack, { fuzzy: true, before, after, wholeWords, best }) : null;
 }
-window.PdfSelectionDiff = { diffIndex, fontKeys, mapDiffRange, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, comparisonIndex, findMatches, ready };
-export { diffIndex, fontKeys, mapDiffRange, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, comparisonIndex, findMatches, ready };
+window.PdfSelectionDiff = { diffIndex, fontKeys, mapDiffRange, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, findMatches, ready };
+export { diffIndex, fontKeys, mapDiffRange, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, findMatches, ready };

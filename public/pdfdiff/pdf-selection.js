@@ -82,10 +82,10 @@
     status, locator: review.locator, attachEditor, attachViewer, savePreference, refresh: publishSources,
     highlight: text => select(Array.isArray(text) ? text : [text]),
     clear: () => select([]),
-    showReviewPointer(editor, items, key) {
+    showReviewPointer(editor, items, key, active) {
       if (!selectionHighlight) return;
       if (key && defaultPointer?.key === key && currentPointer(defaultPointer)) return;
-      review.highlights.clearHighlights(true);
+      if (!defaultPointer) review.highlights.clearHighlights(true);
       if (!key) reviewPointer = null;
       const model = editor?.getModel();
       if (!model || !viewer?.pdfDocument || key && !diffHighlight || !items?.length && !key) return;
@@ -94,7 +94,7 @@
       // candidate list arriving from the paired window is re-anchored on the PDF side.
       const index = data?.index || review.locator.editorSourceIndex(editor.document);
       const entries = data?.entries || items.map(item => index.candidateEntry(item));
-      const pointer = { editor, model, version: model.getVersionId?.(), pdf: viewer?.pdfDocument, entries, key };
+      const pointer = { editor, model, version: model.getVersionId?.(), pdf: viewer?.pdfDocument, entries, key, active };
       if (key) defaultPointer = pointer;
       else reviewPointer = pointer;
       if (!key && !entries.every(entry => contexts.some(context => context.index === entry.index && context.start <= entry.start && context.end >= entry.end)))
@@ -214,7 +214,7 @@
         after: decode(entry.after || "").slice(0, 160), index: entry.index, start, end: start + value.length,
         marked: entry.marked, difference: entry.difference, pdfRange: entry.pdfRange };
     }).filter(entry => entry.text || entry.marked);
-    api.selectionNotice = null;
+    review.locator.notice = null;
     status.differences = [];
     locationSearch = null;
     scrolled = positioned = false;
@@ -628,18 +628,23 @@
     if (notices.length) publishDifferences(div, painted, notices, false, side);
   }
   async function refreshReviewPointer() {
-    const pointer = reviewPointer || defaultPointer;
-    if (!pointer || contexts.length) { review.highlights.clearHighlights(true); return; }
+    const pointer = defaultPointer || (!contexts.length && reviewPointer);
+    if (!pointer) { review.highlights.clearHighlights(true); return; }
     if (stopped || !currentPointer(pointer)) { api.clearReviewPointer(pointer.editor); return; }
-    const found = review.locator.findLocations(pointer.pdf, pointer.entries, !reviewPointer), locations = Array.isArray(found) ? found : await found;
-    if (contexts.length || (reviewPointer || defaultPointer) !== pointer) return;
+    const found = review.locator.findLocations(pointer.pdf, pointer.entries, pointer === defaultPointer), locations = Array.isArray(found) ? found : await found;
+    if ((defaultPointer || (!contexts.length && reviewPointer)) !== pointer) return;
     if (!currentPointer(pointer)) { api.clearReviewPointer(pointer.editor); return; }
     const visible = new Set(), targets = locations.flatMap(location => location.targets);
+    const active = reviewPointer?.active;
+    const hidden = source => active && source && (active.selection
+      ? active.sourceStart <= source.start && source.end <= active.sourceEnd
+      : source.candidateId === active.id);
     for (const number of visiblePages()) {
       const div = viewer.getPageView(number - 1)?.div;
       if (!div) continue;
       visible.add(div);
-      const result = nativeBoxes(div, [], targets.filter(target => target.pageNumber === number), true);
+      const result = nativeBoxes(div, [], targets.filter(target => target.pageNumber === number
+        && !hidden(target.source)), true);
       // Painting a marker must not publish selection events that could reopen
       // the popup on its previous side during a window switch; clicks publish it.
       if (result.pending) {
@@ -649,7 +654,7 @@
       const painted = review.highlights.paintHighlight(div, result.boxes, options.color, true);
       if (painted) {
         painted.notices = result.notices;
-        painted.node.classList.toggle('mew-pdf-default-highlight', !reviewPointer);
+        painted.node.classList.toggle('mew-pdf-default-highlight', pointer === defaultPointer);
         painted.node.classList.toggle('mew-review-preview',
           pointer.editor.getDomNode()?.classList.contains('mew-review-preview') || false);
       }
@@ -666,12 +671,11 @@
       if (selecting) { pendingDifference = publish; return; }
       notifiedSelection = selected;
       notices[0].anchorElement = div;
-      api.selectionNotice = notices[0];
       const box = notices[0].box, page = div?.getBoundingClientRect();
       const anchor = box && { left: page.left + box.x * page.width, top: page.top + box.y * page.height,
         bottom: page.top + (box.y + box.h) * page.height };
       window.dispatchEvent(new CustomEvent('pdf-selection-difference', { detail: {
-        editor, model, pdf: viewer?.pdfDocument, notices, anchor, anchorElement: div, anchorBox: box, interactionId, side
+        editor, model, pdf: viewer?.pdfDocument, notices, anchor, interactionId, side
       } }));
     }, 0);
   }

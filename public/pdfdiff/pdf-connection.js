@@ -16,19 +16,18 @@ function lineEnd(raw, at) {
   const end = raw.indexOf('\n', at);
   return end < 0 ? raw.length : end;
 }
-
 function* gapLines(raw, from, to, complete = true) {
   for (const line of raw.slice(from, to).matchAll(/\S[^\r\n]*/gu)) {
     const start = from + line.index, text = line[0].trimEnd(), end = start + text.length;
     if (complete && (raw.slice(lineStart(raw, start), start).trim() || raw.slice(end, lineEnd(raw, end)).trim())) continue;
     const view = normalized(text, undefined, start), compacted = compact(view);
-    if (compacted.text) yield { start, end: compacted.ends.at(-1), text: compacted.text,
-      body: complete && significantText(view.text.split(' ').slice(1).join('')) };
+    if (compacted.text) yield { start, end: compacted.ends.at(-1), text: compacted.text, body: complete && significantText(view.text.replace(/^\S+/, '')) };
   }
 }
 
 const words = text => text.match(/\S+\s*|\s+/gu) || [];
 const wordDiff = (html, pdf) => localTextDiff(words(html), words(pdf), true, 512, undefined, false);
+const pairedText = part => part.html.trim() && part.pdf.trim();
 const unchangedWord = part => !part.changed && /\p{L}/u.test(part.pdf);
 const joinsWord = (text, at) => /\p{L}{2}|\p{N}{2}/u.test(text.slice(at - 1, at + 1));
 const singleWord = text => /^\S+$/u.test(text.trim());
@@ -51,9 +50,8 @@ function alignedText(html, pdf, budget = 128, confirmed = false, ordered) {
 function rawAlignment(pair, left, right) {
   const { html, pdf, start, targetStart, spans, reversedSpans } = pair;
   if (html === pdf) return textDiff(html, pdf, true);
-  const diff = new diffIndex(html, pdf), [from, to, at, stop] = reversedSpans ? reverseRangeKeys : forwardRangeKeys;
-  diff.parts = [];
-  diff.distance = pair.distance;
+  const diff = Object.assign(new diffIndex(html, pdf), { parts: [], distance: pair.distance });
+  const [from, to, at, stop] = reversedSpans ? reverseRangeKeys : forwardRangeKeys;
   let a = 0, b = 0;
   // Emit only at a shared glyph boundary, including when a ligature expands to multiple units.
   function cut(i, j, x, y) {
@@ -99,7 +97,7 @@ function* connectionGaps(ordered, at, end, reverse = false, first = 0) {
   for (let i = first; i < ordered.length; i++) {
     const next = ordered[i];
     if (reverse && next[start] >= end) break;
-    if (at < next[start]) yield [at, next[start], left];
+    if (at < next[start]) yield [at, next[start], left, next];
     if (next[stop] > at) { left = next; at = next[stop]; }
   }
   if (at < end) yield [at, end, left];
@@ -116,15 +114,21 @@ function compact(view) {
   }
   return { text: text.join(''), starts, ends };
 }
-function reviewRanges(diff) {
-  if (!diff.reviewRanges) Object.defineProperty(diff, 'reviewRanges', { configurable: true, writable: true,
-    value: diff.parts.filter(part => part.inconsistent) });
-  return diff.reviewRanges;
-}
 const noConnections = Object.freeze([]);
 const sourceOrder = (a, b) => a.sourceStart - b.sourceStart || a.sourceEnd - b.sourceEnd;
 const shiftRanges = (ranges, offset) => ranges.map(range => ({ ...range, start: range.start + offset, end: range.end + offset }));
 class PdfConnections {
+  get items() { return this.prepared?.differences?.items ?? []; }
+  // A review queue also includes fonts whose ends can be out of order.
+  *differencesIn(start, end, first) {
+    const { items } = this;
+    first ??= lowerBound(items, start, item => item.reviewEnd ?? item.sourceEnd);
+    for (let i = first; i < items.length; i++) {
+      const { reviewStart, sourceStart: a, sourceEnd: b } = items[i];
+      if ((reviewStart ?? a) > end) break;
+      if (a === b ? a >= start && a <= end : a < end && b > start) yield i;
+    }
+  }
   connections = new WeakMap();
   prepared = null;
   constructor({ environment, documents, document, pdf, options }, values) {
@@ -141,8 +145,7 @@ class PdfConnections {
   }
   get textVersion() { return this.version ?? this.formats; }
   get fontsCurrent() {
-    const { pages, fonts } = this.prepared || {};
-    return !!fonts && pages.every((page, i) => sameFonts(page, fonts[i]));
+    return !!this.prepared?.fonts && this.prepared.pages.every((page, i) => sameFonts(page, this.prepared.fonts[i]));
   }
   entry(start, end, marked, text = this.raw.slice(start, end), page) {
     return { index: this, start, end, marked, text,
@@ -150,10 +153,14 @@ class PdfConnections {
       after: this.raw.slice(end, Math.min(page?.end ?? this.raw.length, end + 160)) };
   }
   candidateEntry(item) {
-    const entry = item.pdfSource || this.entry(item.sourceStart, item.sourceEnd, true, item.font ? item.text : undefined);
+    if (item.pdfSource) return item.pdfSource;
+    const { sourceStart: start, sourceEnd: end, font } = item;
+    item.id ||= `${font ? 'font:' : ''}${start}:${end}`;
+    const entry = this.entry(start, end, true, font ? item.text : undefined);
+    if (font) item.text = entry.text;
     if (item.pdfRange) entry.pdfRange = item.pdfRange;
-    entry.difference ||= item.comparison || item.font && { html: entry.text, pdf: entry.text, fonts: [item.font] };
-    return entry;
+    entry.difference = item.comparison || font && { html: entry.text, pdf: entry.text, fonts: [font] };
+    return item.pdfSource = entry;
   }
   fontRuns(start = 0, end = this.raw.length, nodes = false, source) {
     if (nodes && this.parts) {
@@ -186,10 +193,9 @@ class PdfConnections {
       && styles.some((style, i) => !/\s/u.test(this.raw[start + i])
         && (style[key] !== font[key] || !font[key] && style.tags?.some(tag => typeof tag[key] === 'boolean'))));
     if (!keys.length) return [];
-    const tags = new Set();
+    const { source, raw, formats } = this, tags = new Set();
     for (const style of new Set(styles)) for (const tag of style.tags || [])
       if (keys.some(key => typeof tag[key] === 'boolean')) tags.add(tag);
-    const { source, raw, formats } = this;
     let a = this.starts[start], b = this.ends[end - 1], left = '', right = '';
     // Move a plain neighboring tag across the selection, preserving its spelling.
     if (!tags.size && keys.length === 1 && font[keys[0]]) {
@@ -203,13 +209,12 @@ class PdfConnections {
       if (before || after) {
         const join = after && (!before || before.open === after.open);
         const text = (before ? '' : after.open) + source.slice(before?.closeEnd ?? a, join ? after.start : b) + (join ? '' : before.closing);
-        a = before?.fontCloseStart ?? a;
-        if (join) b = after.openEnd;
-        return [{ start: a, end: b, expected: source.slice(a, b), text }];
+        const start = before?.fontCloseStart ?? a, end = join ? after.openEnd : b;
+        return [{ start, end, expected: source.slice(start, end), text }];
       }
     }
-    const wrap = keys.filter(key => font[key]).map(key => key === 'italic' ? 'i' : 'b');
-    const boundaries = [[b, b, wrap.map(name => '</' + name + '>').join('')], [a, a, wrap.reverse().map(name => '<' + name + '>').join('')]];
+    const bold = font.bold && keys.includes('bold'), italic = font.italic && keys.includes('italic');
+    const boundaries = [[b, b, (italic ? '</i>' : '') + (bold ? '</b>' : '')], [a, a, (bold ? '<b>' : '') + (italic ? '<i>' : '')]];
     for (const tag of tags) {
       if (tag.fontCloseStart === undefined || !['i', 'em', 'b', 'strong', 'span'].includes(tag.name)) return [];
       if (!this.raw.slice(tag.rawStart, start).trim()) a = Math.min(a, tag.start);
@@ -250,25 +255,26 @@ class PdfConnections {
     if (!formats.some(f => edits.some(e => f.start < e.end && e.start < f.end))) return edits.concat(formats);
     // Keep escaped replacements and remap their segments across moved tags.
     const draft = new window.MewEditorCore.DocumentModel({ text: documentModel.applyEdits(formats).source });
-    const index = draft.parse(this.document);
-    const { source } = draft.applyEdits(edits.flatMap(({ start, end, text }) => {
+    const index = draft.parse(this.document), remapped = [];
+    for (const { start, end, text } of edits) {
       const segments = this.sourceSegments(lowerBound(this.starts, start), lowerBound(this.starts, end), true, index);
-      return segments.map((segment, i) => ({ ...segment, text: i ? '' : text }));
-    }));
-    const { start, oldEnd, newEnd } = changedRange(this.source, source);
+      for (const segment of segments) remapped.push({ ...segment, text: segment === segments[0] ? text : '' });
+    }
+    const { source } = draft.applyEdits(remapped), { start, oldEnd, newEnd } = changedRange(this.source, source);
     return [{ start, end: oldEnd, text: source.slice(start, newEnd) }];
   }
   // Fill the replacement plan and return its grouping key. Selected batches already have a group.
   candidateEdits(candidate, option, changes) {
-    const { sourceStart: start, sourceEnd: end, missing, font, comparison } = candidate;
-    const { raw, starts, ends } = this;
+    const { sourceStart: start, sourceEnd: end, missing, font, comparison } = candidate, { raw, starts, ends } = this;
+    if (missing) { option.edits = []; return candidate; }
     if (!option.edits) {
-      if (missing) option.edits = [];
-      else if (font) option.edits = this.fontEdits(start, end, font);
-      else if (changes) option.edits = changes.flatMap(part => this.textEdits(start + part.start, start + part.end, part.pdf));
-      else option.edits = starts[start] < ends[start - 1] || starts[end] < ends[end - 1] ? [] : this.textEdits(start, end, comparison.pdf);
+      if (font) option.edits = this.fontEdits(start, end, font);
+      else if (changes) {
+        option.edits = [];
+        for (const part of changes) option.edits.push(...this.textEdits(start + part.start, start + part.end, part.pdf));
+      } else option.edits = starts[start] < ends[start - 1] || starts[end] < ends[end - 1] ? [] : this.textEdits(start, end, comparison.pdf);
     }
-    if (changes || missing || candidate.pdfSource.index !== this || !validRange(raw, start, end)) return candidate;
+    if (changes || candidate.pdfSource.index !== this || !validRange(raw, start, end)) return candidate;
     wordBefore.lastIndex = start; wordAfter.lastIndex = end;
     let before = start - (wordBefore.exec(raw)?.[1].length || 0), after = end + (wordAfter.exec(raw)?.[0].length || 0);
     // Stop at markup between adjacent visible characters.
@@ -287,19 +293,18 @@ class PdfConnections {
       else if (!/^\p{P}/u.test(prefix)) suffix = suffix.replace(/(?<!\p{P})\p{P}$/u, '');
       if (!prefix && !suffix) return candidate;
     }
-    const change = font ? [candidate.text, ...fontKeys.flatMap(key => [candidate.htmlFont[key], font[key]])] : [comparison?.html, comparison?.pdf];
+    const change = font ? [candidate.text, candidate.htmlFont.italic, font.italic, candidate.htmlFont.bold, font.bold]
+      : [comparison?.html, comparison?.pdf];
     return JSON.stringify([!!font, change, prefix, suffix]);
   }
   // A font publication changes the style projection, never the text edits or their anchors.
   getDifferences(pages = []) {
     const snapshot = this.connect(pages), { pairs, full, differences } = snapshot;
     if (differences && this.fontsCurrent) return differences;
-    snapshot.differences = null;
     snapshot.fonts = snapshot.pages.map(fontContext);
     const fontSpans = this.fontSpans(pairs);
     if (differences) return snapshot.differences = { ...differences, fontSpans };
-    const items = this.candidates(snapshot.pages, pairs), missing = items.filter(item => item.missing);
-    const result = { index: this, connections: pairs, items, fontSpans, missing };
+    const items = this.candidates(snapshot.pages, pairs), result = { index: this, connections: pairs, items, fontSpans, missing: items.missing };
     if (full?.pages?.some(p => p.breaks?.length)) result.passages = this.targetConnections(full).toSorted(byStart);
     return snapshot.differences = result;
   }
@@ -311,7 +316,7 @@ class PdfConnections {
   }
   inherit(previous) {
     if (this.change) return;
-    this.change = { ...changedRange(previous.raw, this.raw), before: previous.raw };
+    this.change = changedRange(previous.raw, this.raw);
     const { start, oldEnd, newEnd } = this.change;
     const shift = (a, b) => b <= start ? 0 : a >= oldEnd ? newEnd - oldEnd : null;
     for (const page of new Set([this.#fullIndex, ...(this.environment.getTargets?.() || [])])) {
@@ -332,8 +337,7 @@ class PdfConnections {
     if (delta === null || !reverse && start === oldEnd && item.start < start && item.end === start) {
       if (reverse || !covers(item, start, oldEnd)) return noConnections;
       const last = previous.compare(item, true).parts.findLast(part => part.pdf.trim());
-      const tail = last ? item.start + last.end : item.end;
-      const end = (tail >= oldEnd ? tail : item.end) + newEnd - oldEnd;
+      const end = (last && item.start + last.end >= oldEnd ? item.start + last.end : item.end) + newEnd - oldEnd;
       return this.remember(item.start, end, item.target, item.targetStart, item.targetEnd) || noConnections;
     }
     const kept = item.copy(this, delta, reverse);
@@ -352,12 +356,12 @@ class PdfConnections {
     const prior = this.prepared?.pdf === this.pdf ? this.prepared : null;
     const full = this.#fullIndex || pages.find(page => page?.sourcePages) || prior?.full;
     const targets = new Set([full, ...pages, ...(this.environment.getTargets?.() || [])].filter(Boolean));
-    if (prior?.full === full && prior?.pages.length === targets.size &&
-      prior.pages.every((page, i) => targets.has(page) && this.targetConnections(page) === prior.connections[i])) return prior;
+    if (prior?.full === full && prior?.pages?.length === targets.size &&
+      prior.pages.every(page => targets.has(page) && this.connections.get(page)?.prepared)) return prior;
     if (full && !full.sourcePages) full.#connectPage(this);
     for (const page of targets) this.#connectPage(page, full);
-    const connections = Array.from(targets, page => this.targetConnections(page));
-    return this.prepared = { pdf: this.pdf, full, pages: [...targets], connections, pairs: connections.flat() };
+    const views = [...targets];
+    return this.prepared = { pdf: this.pdf, full, pages: views, pairs: this.targetConnections(views) };
   }
   #connectPage(page, full = page.layer && (this.#fullIndex || this.prepared?.full)) {
     const previous = this.connections.get(page);
@@ -373,10 +377,11 @@ class PdfConnections {
     const pageEnd = page.raw.length, partial = page.layer && this.environment.getSourcePages?.()?.length > 1;
     const horizontal = page.horizontal || page.pages?.some(p => p.horizontal);
     // A page turn can split a word. Close a trailing footnote or column before the next page.
-    const breaks = page.pages ? page.pages.flatMap((p, i, pages) => {
-      if (!p.breaks?.length) return [];
-      return pages[i + 1] ? [...p.breaks, pages[i + 1].start] : p.breaks;
-    }) : (page.layer || horizontal) && page.breaks;
+    const breaks = page.pages ? [] : (page.layer || horizontal) && page.breaks;
+    if (page.pages) for (const [i, part] of page.pages.entries()) if (part.breaks?.length) {
+      breaks.push(...part.breaks);
+      if (page.pages[i + 1]) breaks.push(page.pages[i + 1].start);
+    }
     const layout = !!breaks?.length;
     for (const pair of page.targetConnections(this, false))
       this.remember(pair.targetStart, pair.targetEnd, page, pair.start, pair.end, { connection: pair, reverse: true });
@@ -390,13 +395,11 @@ class PdfConnections {
     }
     if (!covered) this.#alignPage(page, state, [0, ...(breaks || []), pageEnd], horizontal, !layout && !partial);
     const ranges = state.ranges || noConnections;
-    Object.assign(state, { prepared: true, full: page.layer && full, preparedRanges: ranges, scope: connectionBounds(ranges) });
-    return state.scope;
+    return Object.assign(state, { prepared: true, full: page.layer && full, preparedRanges: ranges, scope: connectionBounds(ranges) }).scope;
   }
   #alignPage(page, state, blocks, horizontal, ordered) {
-    const sourceBegin = this.raw.length - this.raw.trimStart().length;
-    const recover = !!(page.layer || page.sourcePages), word = blocks.length > 2 ? null : undefined;
-    const pdf = page.normalized, html = this.normalized;
+    const sourceBegin = this.raw.length - this.raw.trimStart().length, recover = !!(page.layer || page.sourcePages);
+    const pdf = page.normalized, html = this.normalized, word = blocks.length > 2 ? null : undefined;
     let previous;
     for (const range of this.matches([pdf.text], html, { page, blocks, contextual: horizontal, align: true })) {
       // Later blocks may repeat a passage already aligned on an earlier page.
@@ -423,14 +426,15 @@ class PdfConnections {
         [start, targetStart] = [left, top];
       if (suffix && after) {
         const last = after.split(/\s+/u).at(-1), at = suffix.indexOf(last);
-        const margin = at >= 0 && at === suffix.lastIndexOf(last) && /\s/u.test(suffix[at + last.length])
-          ? suffix.slice(0, at + last.length) : suffix;
+        const margin = at >= 0 && /\s/u.test(suffix[at + last.length]) ? suffix.slice(0, at + last.length) : suffix;
         if (singleWord(margin) && singleWord(after) || alignedText(margin, after)
           || h === start && p === targetStart && alignedText(this.raw.slice(h, end + margin.length), page.raw.slice(p, bottom)))
           [end, targetEnd] = [end + margin.length, targetEnd + after.length];
       }
-      const gap = ordered && (previous || page.sourcePages) && from < start && at < targetStart
-        && this.remember(from, start, page, at, targetStart, { recover });
+      // A gap starting at a layout break needs matching text as well as both anchors.
+      const bounded = !ordered && previous && at === blocks[block];
+      const gap = (bounded || ordered && (previous || page.sourcePages)) && from < start && at < targetStart
+        && this.remember(from, start, page, at, targetStart, bounded ? { bounded } : { recover });
       const next = this.remember(start, end, page, targetStart, targetEnd);
       if (next) next.recovered = undefined;
       if (!recover && gap === null && next) previous.rejectedNext = next;
@@ -513,13 +517,12 @@ class PdfConnections {
   compare(connection, textOnly = false) {
     let diff = connection.editorDiff ??= textDiff(connection.html, connection.pdf, true, Infinity, true);
     if (textOnly) return diff;
-    const { target, start: base, targetStart: targetBase } = connection;
-    const context = diff.fontContext, version = this.textVersion, views = target?.pages && this.prepared?.fonts;
+    const { target, start: base, targetStart: targetBase } = connection, version = this.textVersion;
+    const context = diff.fontContext, views = target?.pages && this.prepared?.fonts;
     if (context && connection.comparisonVersion === version && sameFonts(target, context) && context.views === views) return diff;
     // A migrated text diff can be shared while its HTML formats have diverged.
     if (context && connection.comparisonVersion !== version)
       diff = connection.editorDiff = new diffIndex(diff.html, diff.pdf, diff.start, diff.targetStart, diff.changed, diff);
-    reviewRanges(diff);
     const runs = this.formats && target?.fontRuns(targetBase, connection.targetEnd, false, this), fonts = diff.fontItems = [];
     let first = 0;
     for (const part of runs?.length ? diff.parts : noConnections) {
@@ -532,7 +535,7 @@ class PdfConnections {
           font = { ...font, start: left, end: right };
           while (runs[++i]?.start < limit) for (const key of fontKeys) if (runs[i][key] !== font[key]) font[key] = null;
         }
-        if (fontKeys.every(key => typeof font[key] !== 'boolean')) continue;
+        if (typeof font.bold !== 'boolean' && typeof font.italic !== 'boolean') continue;
         const end = part.changed ? base + part.end : start + Math.min(right, font.end) - left;
         for (let at = start + Math.max(0, font.start - left), stop; at < end; at = stop) {
           const htmlFont = this.formats[at];
@@ -555,13 +558,12 @@ class PdfConnections {
     const state = this.connections.get(target) || {}, ranges = state.ranges || [];
     const at = ranges.findIndex(item => item.start === start && item.end === end), existing = ranges[at];
     if (existing && existing.targetStart === targetStart && existing.targetEnd === targetEnd) return existing;
-    const { connection: aligned, extend, recover, reverse } = alignment || {};
+    const { connection: aligned, extend, recover, reverse, bounded } = alignment || {};
     const left = normalizedRange(this, start, end), right = normalizedRange(target, targetStart, targetEnd);
     const html = left.text, pdf = right.text;
     if (!aligned && !html && !pdf) return null;
-    const ordered = recover && !targetStart && wordDiff(html, pdf);
-    const parts = ordered?.parts;
-    const path = aligned || alignedText(html, pdf, recover && targetStart ? Infinity : 128, !recover, ordered);
+    const ordered = recover && !targetStart && wordDiff(html, pdf), parts = ordered?.parts;
+    const path = aligned || alignedText(html, pdf, recover && targetStart ? Infinity : 128, !recover && !bounded, ordered);
     // Unmatched tails or shifted word boundaries need the layout search.
     if (alignment?.layout && (!path || path.parts.at(-1)?.changed ||
       path.parts.some(p => p.changed && p.start && /\s/u.test(p.html + p.pdf)))) return null;
@@ -580,7 +582,7 @@ class PdfConnections {
       const last = path.parts.findLast(unchangedWord);
       if (last && right.ends[last.targetEnd - 1] <= target.pages.at(-1).start) return null;
     }
-    const pair = extend || diffIndex.between(this, start, end, target, targetStart, targetEnd);
+    const pair = extend || new diffIndex().between(this, start, end, target, targetStart, targetEnd);
     if (extend) {
       pair.append(this.raw.slice(pair.end, end), target.raw.slice(pair.targetEnd, targetEnd), end, targetEnd);
       pair.changed = pair.html !== pair.pdf;
@@ -633,14 +635,12 @@ class PdfConnections {
       if (!hit) continue;
       first = Math.min(first, item[mappedBegin] + hit.start);
       last = Math.max(last, item[mappedBegin] + hit.end);
-      if (start === end) { connection = item; break; }
+      if (start === end || item[begin] === start && item[stop] === end) { connection = item; break; }
     }
     if (covered < end || last < first || last === first && reverse) return null;
-    const source = (reverse ? target : this).raw.slice(start, end);
-    const destination = (reverse ? this : target).raw.slice(first, last);
+    const source = (reverse ? target : this).raw.slice(start, end), destination = (reverse ? this : target).raw.slice(first, last);
     if (source === destination) return { start: first, end: last, connection, approximate: false };
-    const items = !reverse && this.prepared?.differences?.items;
-    const edit = items && items[lowerBound(items, start, item => item.sourceStart)];
+    const edit = !reverse && this.items[lowerBound(this.items, start, item => item.sourceStart)];
     const marker = edit?.sourceStart === start && edit.pdfRange?.index === target && edit.pdfRange;
     if (marker && edit.sourceEnd === end && (marked || start === end))
       return { start: marker.start, end: marker.end, connection, approximate: true };
@@ -663,123 +663,155 @@ class PdfConnections {
 
   // Project the same PDF anchor used by the candidate and reverse selection.
   missingRange(target, start, end = start, record, page) {
-    const prepared = this.prepared?.differences?.items?.missingRanges;
-    const ranges = prepared?.index ? prepared : this.candidates([target], undefined, true).missingRanges, { index } = ranges;
-    if (start === undefined || !index) return ranges;
-    const anchor = (record ?? ranges.find(range => range.anchor && (start === end
-      ? range.sourceStart <= start && range.sourceEnd >= end : range.sourceStart < end && range.sourceEnd > start)))?.anchor;
+    let ranges = this.items?.missingRanges;
+    if (!ranges?.index) ranges = this.candidates([target], undefined, true).missingRanges;
+    if (start === undefined || !ranges.index) return ranges;
+    const range = record ?? ranges[lowerBound(ranges, start === end ? start : start + 1, part => part.end)];
+    if (!record && (start === end ? range?.start > end : range?.start >= end)) return null;
+    const anchor = range?.anchor;
     if (!anchor) return null;
-    if (target === index && !page) return { ...anchor };
-    page ??= matchingPage(index, target);
+    if (target === ranges.index && !page) return { ...anchor };
+    page ??= matchingPage(ranges.index, target);
     if (!page) return null;
-    if (anchor.start === anchor.end) {
-      if (!covers(page, anchor.start, anchor.end) || anchor.endBias && anchor.start === page.start) return null;
-    } else if (!overlaps(anchor, page.start, page.end)) return null;
+    if (anchor.start === anchor.end ? !covers(page, anchor.start, anchor.end) || anchor.endBias && anchor.start === page.start
+      : !overlaps(anchor, page.start, page.end)) return null;
     return { ...anchor, start: Math.max(anchor.start, page.start) - page.start, end: Math.min(anchor.end, page.end) - page.start };
   }
-  #addCandidate(items, item) {
-    const { sourceStart: start, sourceEnd: end } = item;
-    const at = lowerBound(items, start, item => item.sourceStart), next = items[at];
-    if (items[at - 1]?.sourceEnd > start || next && (start === end ? next.sourceStart === start
-      : next.sourceStart < end && next.sourceEnd > start)) return;
-    items.splice(at, 0, item);
-  }
-  candidates(targets = this.prepared?.pages || [], connections = this.targetConnections(targets), missingOnly = false) {
-    const target = missingOnly ? targets[0] : targets.find(page => page?.sourcePages?.length)
-      || connections.find(pair => pair.target?.sourcePages?.length)?.target;
+  candidates(targets = this.prepared?.pages || [], pairs = this.targetConnections(targets), missingOnly = false) {
+    const target = missingOnly ? targets[0] : targets.find(p => p?.sourcePages?.length) || pairs.find(p => p.target?.sourcePages?.length)?.target;
     const full = target?.layer && (this.prepared?.full || this.#fullIndex);
     const index = target?.layer ? matchingPage(full, target) && full : target;
     const items = [], ranges = Object.assign([], { index });
-    Object.defineProperty(items, 'missingRanges', { value: ranges });
+    Object.defineProperties(items, { missingRanges: { value: ranges }, missing: { value: [] } });
     if (target && !index) return items;
-    const pairs = connections.length ? connections : missingOnly ? this.targetConnections(index) : this.livePairs;
-    const prepared = this.connections.get(target)?.prepared, number = /^[^\p{L}\d]*(\d+)[^\p{L}\d]*$/u;
-    // Bound the overlap scan in source order, but accept edits in original mapping priority.
-    const ranked = pairs.map((pair, rank) => ({ pair, rank, start: pair.start, end: pair.end }));
-    const ordered = ranked.toSorted(byStart);
-    let active = 0;
-    for (const item of ordered) {
-      while (ordered[active].end < item.start) active++;
-      item.first = active;
+    if (!pairs.length) pairs = missingOnly ? this.targetConnections(index) : this.livePairs;
+    const number = /^[^\p{L}\d]*(\d+)[^\p{L}\d]*$/u, readings = [];
+    for (const pair of pairs) {
+      const page = pair.target, base = !index || page === index || page?.layer && !index.pages?.length ? 0 : matchingPage(index, page)?.start;
+      readings.push({ pair, rank: readings.length, start: pair.start, end: pair.end, targetStart: base + pair.targetStart, targetEnd: base + pair.targetEnd });
     }
-    for (const item of ranked) {
-      const { pair: connection, rank } = item, diff = this.compare(connection, true);
-      const page = connection.target, changes = reviewRanges(diff);
-      const base = !index || page === index || page?.layer && !index.pages?.length ? 0 : matchingPage(index, page)?.start;
-      if (index && base != null) item.targetStart = base + connection.targetStart;
+    const ordered = readings.toSorted(byStart);
+    let covered = 0;
+    for (const row of ordered) row.reviewEnd = covered = Math.max(covered, row.end);
+    for (const { pair, rank, targetStart } of readings) {
+      const diff = this.compare(pair, true), changes = diff.reviewRanges;
       if (!changes.length) continue;
-      const first = diff.parts.find(unchangedWord), last = diff.parts.findLast(unchangedWord);
+      const firstWord = diff.parts.find(unchangedWord), lastWord = diff.parts.findLast(unchangedWord);
       review: for (let i = 0; i < changes.length; i++) {
         const part = changes[i];
         while (changes[i + 1]?.start === part.start || changes[i].pdf && changes[i + 1]?.pdf
           && changes[i + 1].targetStart === changes[i].targetEnd && /^ +$/u.test(diff.html?.slice(changes[i].end, changes[i + 1].start))) i++;
         const html = diff.html?.slice(part.start, changes[i].end) ?? part.html;
         const pdf = diff.pdf?.slice(part.targetStart, changes[i].targetEnd) ?? part.pdf;
-        const left = number.exec(html), right = number.exec(pdf);
-        const comparison = left && right ? { html: left[1], pdf: right[1] } : { html, pdf };
-        const from = connection.start + part.start + html.indexOf(comparison.html), end = from + comparison.html.length;
-        const value = significantText(comparison.html);
-        const missing = base != null && !pdf.trim() && (!first || changes[i].end <= first.start || part.start >= last.end)
-          && /[\p{L}\p{N}]/u.test(html) && !joinsWord(this.raw, from) && !joinsWord(this.raw, end);
+        const left = number.exec(html), right = number.exec(pdf), comparison = left && right ? { html: left[1], pdf: right[1] } : { html, pdf };
+        const start = pair.start + part.start + html.indexOf(comparison.html), end = start + comparison.html.length;
+        const missing = Number.isFinite(targetStart) && !pdf.trim() && (!firstWord || changes[i].end <= firstWord.start || part.start >= lastWord.end)
+          && /[\p{L}\p{N}]/u.test(html) && !joinsWord(this.raw, start) && !joinsWord(this.raw, end);
         if (missing ? !index : missingOnly) continue;
-        for (let j = item.first; ordered[j]?.start <= from; j++) {
-          const { pair: other, rank: priority } = ordered[j];
-          if (other === connection || other.end < end || other.end === from && other.start !== from) continue;
-          if (priority < rank && !missing || value && this.range(other.target, from, end, false, other)?.approximate === false) continue review;
+        if (ordered.length > 1) for (let j = lowerBound(ordered, start, row => row.reviewEnd); j < ordered.length; j++) {
+          const other = ordered[j];
+          if (other.start > start) break;
+          if (other.pair === pair || other.end < end || other.end === start && other.start !== start) continue;
+          if (!missing && other.rank < rank || significantText(comparison.html)
+            && this.range(other.pair.target, start, end, false, other.pair)?.approximate === false) continue review;
         }
-        if (missing) { ranges.push({ sourceStart: from, sourceEnd: end }); continue; }
-        const targetStart = connection.targetStart + part.targetStart + pdf.indexOf(comparison.pdf);
-        this.#addCandidate(items, { sourceStart: from, sourceEnd: end, comparison,
-          pdfRange: { index: page, start: targetStart, end: targetStart + comparison.pdf.length } });
+        const at = pair.targetStart + part.targetStart + pdf.indexOf(comparison.pdf);
+        if (missing) {
+          const before = part.start >= lastWord?.end && diff.parts.findLast(pairedText);
+          const point = targetStart + (before ? before.targetEdge : part.targetStart);
+          ranges.push(new diffIndex(html, '', start, point).markMissing(!!part.targetStart));
+        } else this.#addCandidate(items, start, end, comparison, { index: pair.target, start: at, end: at + comparison.pdf.length });
       }
     }
     if (!index) return items;
-    const mapped = ordered.filter(item => item.targetStart != null);
-    if (missingOnly || prepared || connections.some(pair => pair.target === target && pair.recovered)) {
+    const prepared = this.connections.get(target)?.prepared;
+    if (missingOnly || prepared || pairs.some(pair => pair.target === target && pair.recovered)) {
       const begin = this.raw.length - this.raw.trimStart().length, end = this.raw.trimEnd().length;
-      for (const [sourceStart, sourceEnd] of connectionGaps(mapped, begin, end)) {
-        const hit = prepared && this.range(target, sourceStart, sourceEnd, false, undefined, true);
-        const resolved = !!(hit && !hit.approximate && /[\p{L}\p{N}]/u.test(target.raw.slice(hit.start, hit.end)));
-        ranges.push({ sourceStart, sourceEnd, resolved });
+      const mapped = ordered.filter(row => Number.isFinite(row.targetStart));
+      for (const [a, b, left, right] of connectionGaps(mapped, begin, end)) {
+        const html = this.raw.slice(a, b);
+        if (!significantText(html)) continue;
+        const hit = prepared && this.range(target, a, b, false, undefined, true);
+        if (hit && !hit.approximate && /[\p{L}\p{N}]/u.test(target.raw.slice(hit.start, hit.end))) continue;
+        // A gap may contain an intact PDF suffix or prefix (e.g. dot leaders before an amount).
+        const pair = hit?.connection, diff = pair?.start === a && pair.end === b && pair.editorDiff;
+        if (diff && diff.pdf.trim() && diff.parts.every(part => !part.changed || !part.pdf.trim())) {
+          for (const part of diff.reviewRanges)
+            ranges.push(new diffIndex(part.html, '', a + part.start, pair.targetStart + part.targetStart).markMissing(!!part.targetStart));
+        } else ranges.push(this.#gapDifference(index, a, html, left, right, mapped));
       }
     }
-    if (!ranges.length) return items;
-    const { raw } = index, edges = [];
-    for (const { start, targetStart, pair } of mapped) for (const part of pair.editorDiff.parts) {
-      if (!part.html.trim() || !part.pdf.trim()) continue;
-      edges.push({ sourceStart: start + part.start, sourceEnd: start + part.sourceEdge,
-        targetStart: targetStart + part.targetStart, targetEnd: targetStart + part.targetEdge });
-    }
-    edges.sort((a, b) => a.sourceEnd - b.sourceEnd);
-    const fits = anchor => anchor && !edges.some(part => overlaps(part, anchor.start, anchor.end, reverseRangeKeys));
-    let at = 0;
-    for (const range of ranges.sort(sourceOrder)) {
-      const { sourceStart, sourceEnd } = range, html = this.raw.slice(sourceStart, sourceEnd);
-      const length = !range.resolved && significantText(html).length;
-      if (!length) continue;
-      while (at < edges.length && edges[at].sourceEnd <= sourceStart) at++;
-      const left = edges[at - 1], right = edges[at], start = left?.targetEnd ?? 0, end = right?.targetStart ?? raw.length;
-      const [match, duplicate] = start < end ? index.matches([html], normalizedRange(index, start, end), { limit: 2 }) : noConnections;
-      let anchor = !duplicate && fits(match) ? match : null;
-      if (!anchor && left && right && start < end && this.raw.slice(left.sourceEnd, right.sourceStart).trim() === html.trim()) {
-        const text = raw.slice(start, end), gap = { start: end - text.trimStart().length, end: start + text.trimEnd().length };
-        // Permit wrapped OCR, but never assign a whole page of noise to a short omission.
-        if (gap.start < gap.end && significantText(text).length <= 2 * length && fits(gap)) anchor = gap;
-      }
-      const point = left?.targetEnd ?? raw.search(/\S/u);
-      if (!anchor && edges.length) anchor = { start: point, end: point, endBias: !!left };
-      // Comparison copies expose only the text used by review notices.
-      Object.defineProperties(range, { anchor: { value: anchor }, sourceStart: { enumerable: false },
-        sourceEnd: { enumerable: false }, resolved: { enumerable: false } });
-      if (!missingOnly) this.#addCandidate(items, { sourceStart, sourceEnd, missing: true,
-        comparison: Object.assign(range, { html, pdf: '' }) });
-    }
+    ranges.sort(byStart);
+    if (!missingOnly) for (const range of ranges) this.#addCandidate(items, range.start, range.end, range);
     return items;
   }
-  fontCandidates(items, spans, fonts) {
-    if (!spans.length) return items;
-    const ordered = items.missingRanges ? items : items.toSorted(sourceOrder);
-    const disabled = fontKeys.filter(key => !fonts.includes(key)), candidates = [];
+  #addCandidate(items, sourceStart, sourceEnd, comparison, pdfRange) {
+    const at = lowerBound(items, sourceStart, item => item.sourceStart), next = items[at];
+    if (items[at - 1]?.sourceEnd > sourceStart || next && (sourceStart === sourceEnd ? next.sourceStart === sourceStart
+      : next.sourceStart < sourceEnd && next.sourceEnd > sourceStart)) return;
+    const item = { sourceStart, sourceEnd, comparison: pdfRange ? textDiff(comparison.html, comparison.pdf, true) : comparison };
+    if (pdfRange) item.pdfRange = pdfRange;
+    else { item.missing = true; items.missing.push(item); }
+    this.candidateEntry(item);
+    items.splice(at, 0, item);
+  }
+  #gapDifference(index, start, html, left, right, mapped) {
+    const before = left?.pair.editorDiff.parts.findLast(pairedText), after = right?.pair.editorDiff.parts.find(pairedText);
+    const { raw } = index, a = before ? left.targetStart + before.targetEdge : 0, b = after ? right.targetStart + after.targetStart : raw.length;
+    const point = before ? a : after ? raw.search(/\S/u) : undefined;
+    const range = new diffIndex(html, '', start, point).markMissing(before ? true : after ? false : undefined);
+    if (a < b) {
+      const [match, duplicate] = index.matches([html], normalizedRange(index, a, b), { limit: 2 });
+      let hit = duplicate ? null : match;
+      if (!hit && before && after && this.raw.slice(left.start + before.sourceEdge, right.start + after.start).trim() === html.trim()) {
+        const text = raw.slice(a, b);
+        if (text.trim() && significantText(text).length <= 2 * significantText(html).length)
+          hit = { start: b - text.trimStart().length, end: a + text.trimEnd().length };
+      }
+      if (hit && !mapped.some(pair => overlaps(pair, hit.start, hit.end, reverseRangeKeys))) range.anchor = hit;
+    }
+    return range;
+  }
+  #selectionCandidates(selection, { changes, anchors = this.items }) {
+    if (!anchors || !changes.length) return [selection];
+    const { comparison: { html }, sourceStart: start } = selection;
+    const matches = [], [{ html: needle, start: offset }] = changes;
+    for (const anchor of anchors) {
+      if (anchor.missing) continue;
+      const text = anchor.comparison.html;
+      candidate: for (let at = text.indexOf(needle); at >= 0; at = needle ? text.indexOf(needle, at + 1) : -1) {
+        const start = anchor.sourceStart + at - offset, end = start + html.length;
+        if (start < 0 || start === selection.sourceStart || !this.raw.startsWith(html, start)) continue;
+        let matched = 0;
+        for (const i of this.differencesIn(start, end)) {
+          const item = this.items[i], base = item.sourceStart - start;
+          if (item.missing) continue candidate;
+          for (const part of item.comparison.reviewRanges) {
+            const from = base + part.start, left = Math.max(0, -from), right = Math.min(part.html.length, html.length - from);
+            if (left > right) continue;
+            const pdf = !left && right === part.html.length ? part.pdf : part.html.length === part.pdf.length ? part.pdf.slice(left, right) : null;
+            const expected = changes[matched++];
+            if (expected?.start !== from + left || expected.end !== from + right || expected.pdf !== pdf) continue candidate;
+          }
+        }
+        if (matched === changes.length) matches.push({ ...selection, sourceStart: start, sourceEnd: end, queueRange: undefined });
+      }
+    }
+    matches.splice(lowerBound(matches, start, item => item.sourceStart), 0, selection);
+    return matches;
+  }
+  reviewCandidates(data, options, styles) {
+    if (data.selection) return this.#selectionCandidates(data.selection, options);
+    const { targets, connections, text = data.enabled ?? true } = options, shared = targets || connections ? undefined : data.shared;
+    const pairs = connections ?? (targets ? this.targetConnections(targets) : this.pairs);
+    const source = text ? data.items ?? shared?.items ?? this.candidates(targets, pairs) : [];
+    // A published comparison must stay free of UI state when the active styles change.
+    const items = data.shared || source.missingRanges ? [] : source;
+    if (items !== source) for (const item of source) items.push({ ...item });
+    const fonts = options.fonts === true ? fontKeys : options.fonts ?? (shared && styles);
+    if (options.changes || !this.formats || !fonts?.length) return items;
+    const spans = shared?.fontSpans ?? this.fontSpans(pairs), disabled = fontKeys.filter(key => !fonts.includes(key));
+    const ordered = source.missingRanges ? source : items.toSorted(sourceOrder);
     let last, previous, cursor = 0, missingAt = 0;
     for (const span of spans) {
       const { sourceStart, sourceEnd, font: pdfFont } = span;
@@ -802,14 +834,13 @@ class PdfConnections {
       }
       if (!joins) {
         while (ordered[cursor]?.sourceEnd < sourceStart) cursor++;
-        candidates.push(previous = { sourceStart, font, pdfFont, htmlFont });
+        items.push(previous = { sourceStart, font, pdfFont, htmlFont });
       }
       previous.sourceEnd = sourceEnd;
       previous.reviewStart = ordered[cursor]?.sourceStart <= sourceEnd ? ordered[cursor].sourceStart : previous.sourceStart;
     }
-    if (!candidates.length) return items;
-    return items.concat(candidates).sort((a, b) =>
-      (a.reviewStart ?? a.sourceStart) - (b.reviewStart ?? b.sourceStart) || Number(!!a.font) - Number(!!b.font));
+    return !previous ? items : items.sort((a, b) => (a.reviewStart ?? a.sourceStart) - (b.reviewStart ?? b.sourceStart)
+      || Number(!!a.font) - Number(!!b.font));
   }
   matches(queries, haystack = this.normalized, options = {}) {
     if (!options.sample && !options.align) return findMatches(this, queries, haystack, options);
@@ -850,9 +881,7 @@ class PdfConnections {
         if (distance === undefined) continue;
         if (!run || run.targetEnd < hit.at || run.end < hit.start || run.distance + distance > 128)
           matches.push(run = { block, begin, stop, at: hit.at, start: hit.start, distance: 0 });
-        run.end = next.end;
-        run.targetEnd = next.targetEnd;
-        run.distance += distance;
+        run.end = next.end; run.targetEnd = next.targetEnd; run.distance += distance;
       }
     }
     return matches;
@@ -863,26 +892,27 @@ class PdfConnections {
     return this.matches([entry.text], haystack, { before, after, best: true }) || this.matches([significantText(entry.text)],
       compact(haystack), { before: significantText(before), after: significantText(after), best: true });
   }
+  missingText({ start, end, text }) { return { html: text ?? this.raw.slice(start, end), pdf: '', missing: true }; }
   locateSource(chunks, reviewMissing = true) {
     const first = chunks[0], last = chunks.at(-1), { items } = this.getDifferences(chunks.map(chunk => chunk.index));
-    if (reviewMissing) for (const item of items.missingRanges || noConnections) {
-      if (!item.anchor || item.anchor.start === item.anchor.end) continue;
-      for (const { index, start, end } of chunks) {
-        const anchor = this.missingRange(index, item.sourceStart, item.sourceEnd, item);
-        if (anchor && overlaps(anchor, start, end)) return { hit: { start: item.sourceStart, end: item.sourceEnd },
-          missing: item, difference: { ...item, missing: true } };
-      }
-    }
-    const { full } = this.prepared, offset = chunk => chunk.index === full ? 0 : this.connections.get(chunk.index)?.entry?.start;
+    const full = this.prepared.full || items.missingRanges?.index;
+    const offset = ({ index }) => index === full ? 0 : (this.connections.get(index)?.entry || matchingPage(full, index))?.start;
     const start = offset(first) + first.start, end = offset(last) + last.end;
+    const missing = reviewMissing && items.missingRanges?.filter(({ anchor }) => anchor && anchor.start < anchor.end && overlaps(anchor, start, end));
+    if (missing?.length) {
+      const [left] = missing, right = missing.at(-1), hit = { start: left.start, end: right.end };
+      if (start < left.anchor.start) hit.start = this.range(full, start, start + 1, true)?.start ?? hit.start;
+      if (end > right.anchor.end) hit.end = this.range(full, end - 1, end, true)?.end ?? hit.end;
+      return { hit, missing: left === right && covers(left.anchor, start, end) ? left : undefined,
+        difference: this.missingText(hit) };
+    }
     const entry = first.index.entry(first.start, first.end, undefined, chunks.map(c => c.index.raw.slice(c.start, c.end)).join("\n"));
     entry.after = last.index.raw.slice(last.end, last.end + 160);
     const hit = first === last ? this.locate(first.index, entry, true, this.connections.get(first.index)?.scope)
       : start < end && significantText(full.raw.slice(start, end)) === significantText(entry.text)
         ? this.locate(full, { ...entry, start, end }, true) : this.search(entry);
     const html = hit && this.raw.slice(hit.start, hit.end);
-    const difference = !hit ? { message: "No reliable HTML match" } : html !== entry.text ? { html, pdf: entry.text } : null;
-    return { hit, difference };
+    return { hit, difference: !hit ? { message: "No reliable HTML match" } : html !== entry.text ? { html, pdf: entry.text } : null };
   }
   locateLayer(queries, targets = []) {
     const hits = new Map();
@@ -905,4 +935,4 @@ class PdfConnections {
     return { hits: [...hits.values()], focusHit };
   }
 }
-Object.assign(window.PdfSelectionDiff, { PdfConnections, documentIndex, shiftRanges, reviewRanges });
+Object.assign(window.PdfSelectionDiff, { PdfConnections, documentIndex, shiftRanges });
