@@ -59,19 +59,21 @@ for (const lengths of [[1, 1, 1, 1], [2, 2, 2, 2], [2, 1]]) test(`horizontal pas
   assert.ok(!differences.some(item => item.missing));
 });
 
+// Decisions 11 and 16. Exercise both selections through the prepared mapping.
 test('a repeated horizontal anchor needs unique context within its passage', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const repeated = 'gleicher ausdruck', passage = `im ersten absatz steht ein ${repeated} zur erläuterung des begriffs.`;
   const source = new api.PdfConnections(locator, `<p>${passage}</p><p>im zweiten absatz dient ein ${repeated} dem vergleich.</p>`);
-  const page = new api.PdfConnections(locator, { raw: passage });
-  const options = { sample: repeated.length, step: 1, anchors: true, page, blocks: [0, page.raw.length] };
-  const at = passage.indexOf(repeated);
-  assert.ok(!source.matches([page.normalized.text], source.normalized, options).some(hit => hit.at === at));
-  const anchors = source.matches([page.normalized.text], source.normalized, { ...options, contextual: true });
-  assert.equal(anchors.find(hit => hit.at === at)?.start, source.normalized.text.indexOf(repeated));
+  const page = new api.PdfConnections(locator, { raw: passage, horizontal: true, breaks: [0] });
+  const at = passage.indexOf(repeated), end = at + repeated.length;
+  source.connect([page]);
+  const hit = source.range(page, at, end, true);
+  assert.deepEqual([hit?.start, hit?.end], [at, end]);
+  const back = source.range(page, hit.start, hit.end);
+  assert.deepEqual([back?.start, back?.end], [at, end]);
   const duplicate = new api.PdfConnections(locator, `<p>${passage}</p><p>${passage}</p>`);
-  assert.ok(!duplicate.matches([page.normalized.text], duplicate.normalized, { ...options, contextual: true })
-    .some(hit => hit.at === at));
+  duplicate.connect([page]);
+  assert.equal(duplicate.range(page, at, end, true), null);
 });
 
 test('ME04-158 maps a short label with one OCR typo and a repeated suffix', () => {
@@ -97,7 +99,7 @@ test('ME04-158 maps a short label with one OCR typo and a repeated suffix', () =
     item => [item.comparison.html, item.comparison.pdf, !!item.missing]), [['e', 's', false]]);
 
   const ambiguous = new api.PdfConnections(locator, '<p>Gute Seite<br>der Konkurrenz</p><p>Guta Seite<br>der Konkurrenz</p> Schluss.');
-  assert.equal(ambiguous.matches([target.normalized.text], ambiguous.normalized,
-    { sample: 12, step: 8, anchors: true, page: target, blocks: [0, ...breaks, raw.length], contextual: true })
-    .some(anchor => anchor.block === 1), false);
+  const isolated = new api.PdfConnections(locator, { raw: pdfLabel, horizontal: true, breaks: [0] });
+  ambiguous.connect([isolated]);
+  assert.equal(ambiguous.range(isolated, 0, pdfLabel.length, true), null);
 });

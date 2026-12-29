@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { launchBrowser } from './support/browser.mjs';
-import { engineSource, reviewFile } from './support/pdf-harness.mjs';
+import { engineSource } from './support/pdf-harness.mjs';
 
 test('ME08-432 paints both missing word endings on first preparation without selection', async () => {
   const fixture = JSON.parse(await readFile(new URL('./fixtures/pdf-selection-me08-432.json', import.meta.url), 'utf8'));
@@ -22,17 +22,17 @@ test('ME08-432 paints both missing word endings on first preparation without sel
       require.config({ paths: { vs: '/monaco/min/vs' } }); require(['vs/editor/editor.main'], resolve);
     }));
     await page.addScriptTag({ content: engineSource });
-    await page.addStyleTag({ content: reviewFile.match(/'(\.mew-ocr-diff-line\{[^']+)'/)[1] });
+    await page.addStyleTag({ content: await readFile(new URL('../public/pdfdiff/replacement-review.css', import.meta.url), 'utf8') });
     const result = await page.evaluate(async fixture => {
-      await PdfSelectionDiff.ready;
       const locator = new PdfReviewProvider.PdfLocator({}, { document });
       const index = new window.PdfSelectionDiff.PdfConnections(locator, fixture.source), target = new PdfSelectionDiff.PdfConnections(locator, { raw: fixture.pdf });
       index.connect([target]);
       const editor = monaco.editor.create(document.getElementById('editor'), { value: fixture.source, wordWrap: 'on' });
       editor.document = new window.MewEditorCore.DocumentModel({ model: editor.getModel() });
-      const marks = window.PdfReviewProvider.sourceDecorations(index, window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target, false) }).items, true, true, undefined, editor.document);
+      const { items: candidates } = index.getDifferences([target], { text: true, fonts: [] });
+      const marks = window.PdfReviewProvider.sourceDecorations(index, candidates, editor.document);
       editor.createDecorationsCollection(marks); editor.render(true);
-      const candidates = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items, endings = [];
+      const endings = [];
       for (const [word, letter] of [['sag', 't'], ['Stiebe', 'r']]) {
         const at = index.raw.indexOf('sag Stiebe') + (word === 'sag' ? 3 : 10);
         const candidate = candidates.find(c => c.sourceStart === at && c.sourceEnd === at && c.comparison.pdf === letter);

@@ -10,21 +10,23 @@ test('mapped first and last PDF words show edge carets and anchor at the same ed
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
-    await page.setContent('<div id="layer" style="font:20px monospace"><span>same </span><span>text</span></div>');
+    await page.setContent('<div class="page" data-page-number="1" id="layer" style="font:20px monospace"><span>same </span><span>text</span></div>');
     await page.addScriptTag({ content: engineSource + '\n' + highlightSource });
     const results = await page.evaluate(() => {
       const layer = document.getElementById('layer'), nodes = [...layer.children].map(span => span.firstChild);
       let target;
-      const locator = new PdfReviewProvider.PdfLocator({}, { document, getVisiblePages: () => [{ index: target }] });
+      const pdf = {}, locator = new PdfReviewProvider.PdfLocator({}, { document, getPdf: () => pdf,
+        getSourcePages: () => [1], getVisiblePages: () => [{ number: 1, index: target }] });
+      const full = new PdfSelectionDiff.PdfConnections(locator, { raw: 'same text', sourcePages: [1],
+        pages: [{ number: 1, start: 0, end: 9, parts: [] }] });
+      locator.documents.set(pdf, new Map([['pages:1', full]]));
       target = new PdfSelectionDiff.PdfConnections(locator, { raw: 'same text', layer,
         parts: [{ node: nodes[0], start: 0, end: 5 }, { node: nodes[1], start: 5, end: 9 }] });
-      const highlights = ReviewHighlights.create({ document });
+      const highlights = window.highlights = ReviewHighlights.create({ document });
       return ['extra same text', 'same text extra'].map(html => {
         const index = new window.PdfSelectionDiff.PdfConnections(locator, html);
-        index.remember(0, html.length, target, 0, 9);
-        const item = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items.find(item => item.missing);
+        const [item] = index.getDifferences([target]).missing;
         const hit = index.missingRange(target, item.sourceStart, item.sourceEnd);
-        item.pdfSource = { index, start: item.sourceStart, end: item.sourceEnd };
         const anchor = locator.reviewAnchors([item.pdfSource]).get(item.pdfSource);
         const div = { clientLeft: 0, clientTop: 0, clientWidth: 100, clientHeight: 100,
           offsetWidth: 100, offsetHeight: 100, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
@@ -65,23 +67,23 @@ test('ME08-350 ready page highlights survive a raw diff dominated by OCR whitesp
     }));
     await page.addScriptTag({ content: engineSource });
     const result = await page.evaluate(async fixture => {
-      if (!await PdfSelectionDiff.ready) throw new Error('Monaco diff must load');
       const locator = new PdfReviewProvider.PdfLocator({}, { document });
       locator.indexDocument = () => { throw new Error('ready-page highlighting must not index the volume'); };
       const index = new window.PdfSelectionDiff.PdfConnections(locator, fixture.source), target = new PdfSelectionDiff.PdfConnections(locator, { raw: fixture.pdf });
       index.connect([target]);
-      const connection = index.targetConnections(target, false)[0], diff = index.compare(connection);
+      const [diff] = index.targetConnections(target);
       if (!diff) throw new Error('OCR whitespace discarded the confirmed page diff');
       const editor = monaco.editor.create(document.getElementById('editor'), { value: fixture.source });
       editor.document = new window.MewEditorCore.DocumentModel({ model: editor.getModel() });
-      const items = window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: [target] }).items, marks = window.PdfReviewProvider.sourceDecorations(index, window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target, false) }).items, true, true, undefined, editor.document);
+      const { items } = index.getDifferences([target], { text: true, fonts: [] });
+      const marks = window.PdfReviewProvider.sourceDecorations(index, items, editor.document);
       const collection = editor.createDecorationsCollection(marks); editor.render(true);
       const corrected = PdfSelectionDiff.applyTextEdits(fixture.source, items.flatMap(item => item.options[0].edits));
       // An unresolved whole-passage fallback must still be rejected.
-      const broad = { ...connection, editorDiff: { distance: 129,
-        parts: [new PdfSelectionDiff.diffIndex(index.raw, fixture.pdf, 0, 0, true)] } };
-      const rejected = index.compare(broad) === null;
-      const result = { rawDistance: diff.distance, comparisons: items.map(item => item.comparison),
+      const other = new PdfSelectionDiff.PdfConnections(locator, { raw: 'x'.repeat(index.raw.length) });
+      const rejected = index.remember(0, index.raw.length, other, 0, other.raw.length) === null;
+      const rawDistance = PdfSelectionDiff.textDiff(index.raw, fixture.pdf, false, 128).distance;
+      const result = { rawDistance, comparisons: items.map(({ comparison: { html, pdf } }) => ({ html, pdf })),
         marks: marks.length, applied: collection.length, corrected, rejected };
       editor.dispose(); return result;
     }, fixture);
@@ -367,10 +369,6 @@ test('native selections suppress page-uniform styles without checking other page
     await page.evaluate(() => {
       window.notices = 0;
       addEventListener('pdf-selection-difference', () => notices++);
-      const read = PdfReviewProvider.PdfLocator.prototype.layerFonts;
-      PdfReviewProvider.PdfLocator.prototype.layerFonts = function(view, layer, refresh) { return read.call(this, view, layer, () => {
-        window.layerFonts = [read.call(this, view, layer, () => {})(layer.querySelector('span'))]; refresh();
-      }); };
       window.otherPageChecks = 0;
       const pages = ['Uniform text', 'Another page'].map((str, i) => ({
         commonObjs: new Map([['f', { name: 'Times-BoldItalic', bold: true, italic: true }]]),
@@ -386,8 +384,10 @@ test('native selections suppress page-uniform styles without checking other page
         container: document.getElementById('stage'), currentPageNumber: 1, getPageView: () => ({ div, pdfPage: pages[0] }),
         _getVisiblePages: () => ({ views: [{ id: 1 }] }), eventBus: { on() {}, off() {} } };
       const documentModel = new window.MewEditorCore.DocumentModel({ model: { getValue: () => '<p>Uniform text</p>', getVersionId: () => 1, getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
+      window.ReaderUI = { getPdfViewer: () => viewer, getPdfSourcePages: () => [1] };
       PdfSelection.attachViewer(viewer);
       PdfSelection.attachEditor({ document: documentModel, getModel: () => model, getDomNode: () => document.body, setSelection() {},
+        createDecorationsCollection: () => ({ set() {}, clear() {} }),
         hasTextFocus: () => false, onDidChangeCursorSelection: () => ({ dispose() {} }), getSelection: () => null });
       window.selectUniform = () => {
         const range = document.createRange(); range.selectNodeContents(div.querySelector('span'));
@@ -395,9 +395,11 @@ test('native selections suppress page-uniform styles without checking other page
         document.dispatchEvent(new Event('selectionchange'));
       };
     });
-    await page.waitForFunction(() => window.layerFonts);
+    await page.waitForFunction(() => PdfSelection.locator.environment.getTargets()[0]?.parts[0].font);
     await page.evaluate(() => selectUniform());
-    const result = await page.evaluate(() => ({ notices, otherPageChecks, fonts: layerFonts.map(font => [font.bold, font.italic]),
+    await page.waitForFunction(() => notices > 0);
+    const result = await page.evaluate(() => ({ notices, otherPageChecks,
+      fonts: PdfSelection.locator.environment.getTargets()[0].parts.map(({font}) => [font.bold, font.italic]),
       overlays: document.querySelectorAll('.mew-pdf-selection-highlight').length }));
     assert.deepEqual(result, { notices: 1, otherPageChecks: 0, fonts: [[null, null]], overlays: 1 });
     assert.equal(await page.locator('.replacement-review').isHidden(), true, 'unknown styles do not open review');
@@ -446,7 +448,7 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
       const providers = new Map();
       let opened = null, fontMarks = [];
       window.ReplacementReview = { register(provider) { providers.set(provider.id, provider); return () => {}; }, bindSuggestions() {}, refreshMenu() {}, invalidate() {},
-        isOpenFor: () => false, openForSelection(id) { opened = id; }, showNotice() {} };
+        isOpenFor: () => false, openForSelection(id) { opened = id; } };
       new Function(providerSource)();
       const html = '<p>' + words.join('\n') + '</p>';
       let liveHtml = html, version = 1;
@@ -458,12 +460,12 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
         createDecorationsCollection: () => ({ clear() {}, set(marks) { fontMarks = marks; } }), getSelection: () => null };
       PdfSelection.attachViewer(viewer); PdfSelection.attachEditor(editor);
       const context = { model, source: html, signal: new AbortController().signal };
-      const items = (await providers.get('pdf-font').locator.reviewItems(context)).items;
-      const content = providers.get('pdf-font').content({ context, model: context.model, items, choices: new Map(items.map(item => [item.id, item.options[0].id])) }, items[0]);
+      const items = (await providers.get('pdf-ocr').locator.reviewItems(context)).items;
+      const content = providers.get('pdf-ocr').content({ context, model: context.model, items, choices: new Map(items.map(item => [item.id, item.options[0].id])) }, items[0]);
       liveHtml = '<p>Regular\n<i>Italic</i>\n<b>Bold</b>\n<b><i>Both</i></b></p>'; version++; documentModel.update(documentModel.content);
-      const correct = (await providers.get('pdf-font').locator.reviewItems({ source: liveHtml })).items;
+      const correct = (await providers.get('pdf-ocr').locator.reviewItems({ source: liveHtml })).items;
       liveHtml = '<p>Regular\n<i>Italic</i>\n<b>Bold</b>\n<b>Both</b></p>'; version++; documentModel.update(documentModel.content);
-      const partial = (await providers.get('pdf-font').locator.reviewItems({ source: liveHtml })).items;
+      const partial = (await providers.get('pdf-ocr').locator.reviewItems({ source: liveHtml })).items;
       liveHtml = html; version++; documentModel.update(documentModel.content);
       const notice = new Promise(resolve => window.addEventListener('pdf-selection-difference', event => resolve(event.detail.notices[0]), { once: true }));
       const span = [...div.querySelectorAll('span')].find(node => node.textContent === 'Both');
@@ -476,16 +478,16 @@ test('PDF.js detects four actual PDF faces in file review and native selections'
       getSelection().removeAllRanges();
       await new Promise(resolve => setTimeout(resolve, 30));
       PdfSelection.highlight('Both');
-      for (let i = 0; i < 100 && !div.querySelector('.mew-pdf-selection-highlight'); i++) await new Promise(resolve => setTimeout(resolve, 10));
-      const before = div.querySelector('.mew-pdf-selection-highlight > div').getBoundingClientRect();
+      for (let i = 0; i < 100 && !div.querySelector('.mew-pdf-selection-highlight:not(.mew-pdf-review-pointer)'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      const before = div.querySelector('.mew-pdf-selection-highlight:not(.mew-pdf-review-pointer) > div').getBoundingClientRect();
       span.textContent = 'Both';
       span.style.marginLeft = '25px';
       for (let i = 0; i < 100; i++) {
-        const mark = div.querySelector('.mew-pdf-selection-highlight > div');
+        const mark = div.querySelector('.mew-pdf-selection-highlight:not(.mew-pdf-review-pointer) > div');
         if (mark && Math.abs(mark.getBoundingClientRect().left - before.left - 25) < 1) break;
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      const after = div.querySelector('.mew-pdf-selection-highlight > div').getBoundingClientRect();
+      const after = div.querySelector('.mew-pdf-selection-highlight:not(.mew-pdf-review-pointer) > div').getBoundingClientRect();
       const refreshed = Math.abs(after.left - before.left - 25) < 1 && Math.abs(after.width - before.width) < 1;
       PdfSelection.stop();
       return { runs: runs.map(run => [run.italic, run.bold]), texts: items.map(item => item.text), message: content.message,
@@ -621,7 +623,8 @@ test('format notices highlight both rows and focus the differing word', async ()
     await page.evaluate(() => { ReplacementReview.close(); selectFormatPassage(); });
     assert.deepEqual(await rows.allTextContents(), ['Nur', 'Nur']);
     const shifted = await page.evaluate(() => {
-      const comparison = { html: 'A Nur B', pdf: 'A extraNur B', source: { start: 10, index: {} }, target: { start: 20, index: {} } };
+      const comparison = Object.assign(PdfSelectionDiff.textDiff('A Nur B', 'A extraNur B', true),
+        { source: { start: 10, index: {} }, target: { start: 20, index: {} } });
       const fontRanges = [{ sourceStart: 12, sourceEnd: 15 }];
       return PdfReviewProvider.comparisonRows({ selection: true, comparison, fontRanges }).map(row =>
         row.parts.filter(part => part.changed).map(p => [p.text, p.source.start, p.target.start]));
@@ -660,7 +663,7 @@ test('format notices stay compact over PDF in combined view', async () => {
     assert.equal(await popup.locator('[data-status]').textContent(), '文字不一致');
     assert.equal(await popup.locator('[data-apply]').isEnabled(), true);
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(null, null, false, true); });
-    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '选区内有 2 处差异\n文字不一致');
+    await page.waitForFunction(() => document.querySelector('[data-status]').textContent === '选区有 2 处差异\n文字不一致');
     assert.doesNotMatch(await popup.textContent(), /未知/);
     await page.evaluate(() => { ReplacementReview.close(); sendNotice(null, null, true); });
     assert.equal(await popup.locator('[data-status]').textContent(), '文字不一致');
@@ -719,16 +722,18 @@ test('Monaco standalone renders native character and insertion decorations', asy
       require.config({ paths: { vs: '/monaco/min/vs' } });
       require(['vs/editor/editor.main'], resolve);
     }));
-    await page.addScriptTag({ content: engineSource });
+    await page.addStyleTag({ content: await readFile(new URL('../public/pdfdiff/replacement-review.css', import.meta.url), 'utf8') });
+    await page.addScriptTag({ content: diffSource });
     await page.addScriptTag({ content: fullProviderSource });
     await page.evaluate(async () => {
       await PdfReviewReady;
       window.editor = monaco.editor.create(document.getElementById('editor'), { value: 'first\naX&𠀀Z', wordWrap: 'on' });
       window.editor.document = new window.MewEditorCore.DocumentModel({ model: window.editor.getModel() });
-      const model = editor.getModel(), raw = model.getValue();
-      const index = new PdfSelectionDiff.PdfConnections(new PdfReviewProvider.PdfLocator(),
-        { raw, model, starts: [...Array(raw.length).keys()], ends: Array.from({ length: raw.length }, (_, i) => i + 1) });
-      window.marks = editor.createDecorationsCollection(window.PdfReviewProvider.sourceDecorations(index, window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: true, edits: false, text: true, targets: [], connections: [[{ start: 0, end: raw.length, targetStart: 0, targetEnd: raw.length + 1 }, { raw: 'first\naY!𠀀Z+' }]] }).items));
+      const index = PdfReviewProvider.locator.editorSourceIndex(editor.document);
+      const target = new PdfSelectionDiff.PdfConnections(index, { raw: 'first\naY!𠀀Z+' });
+      index.remember(0, index.raw.length, target, 0, target.raw.length);
+      const { items } = index.getDifferences([target]);
+      window.marks = editor.createDecorationsCollection(PdfReviewProvider.sourceDecorations(index, items, editor.document));
     });
     assert.equal(await page.locator('.mew-ocr-diff-line').count(), 0, 'native decorations omit unused gutter marks');
     await page.waitForSelector('.mew-ocr-diff-text');
@@ -745,27 +750,31 @@ test('Monaco standalone renders native character and insertion decorations', asy
     await page.evaluate(menu => {
       document.body.insertAdjacentHTML('beforeend', menu);
     }, readerMenu);
-    await page.addScriptTag({ content: runtimeProviderSource });
     await page.addScriptTag({ content: source });
     await page.waitForFunction(() => !!window.PdfSelection);
     await page.evaluate(() => {
       PdfSelection.attachEditor(editor);
       window.bus = { on() {}, off() {} };
-      PdfSelection.attachViewer({ eventBus: bus, container: document.getElementById('stage'),
+      const div = document.querySelector('.page');
+      let page, previous;
+      function getPageView() {
+        const textDivs = [...div.querySelectorAll('.textLayer span')], lines = textDivs.map(span => span.textContent);
+        const raw = lines.join('\n');
+        if (previous !== raw) {
+          previous = raw;
+          page = { getTextContent: async () => ({ items: lines.map((str, i) =>
+            ({ str, transform: [1, 0, 0, 1, 0, 500 - i * 16], width: str.length * 10, height: 14 })) }) };
+        }
+        return { div, pdfPage: page, _textHighlighter: { textDivs } };
+      }
+      PdfSelection.attachViewer({ eventBus: bus, container: document.getElementById('stage'), currentPageNumber: 1,
         viewer: document.querySelector('.pdfViewer'), pdfDocument: { numPages: 1, getPage: () => new Promise(() => {}) },
-        getPageView: () => ({ div: document.querySelector('.page') }), _getVisiblePages: () => ({ views: [{ id: 1 }] }) });
+        getPageView, _getVisiblePages: () => ({ views: [{ id: 1 }] }) });
     });
     await page.waitForSelector('.mew-ocr-diff-text');
     assert.deepEqual(await page.locator('.mew-ocr-diff-text').allInnerTexts(), ['X', 'Q'], 'reader preparation decorates the exact differing characters');
     for (const [html, pdf] of [['Q', 'R'], ['X', 'Y']]) {
-      const point = await page.evaluate(html => {
-        const model = editor.getModel(), position = model.getPositionAt(model.getValue().indexOf(html));
-        const visible = editor.getScrolledVisiblePosition(position), rect = editor.getDomNode().getBoundingClientRect();
-        const layout = editor.getLayoutInfo();
-        return { x: rect.left + layout.decorationsLeft + layout.decorationsWidth / 2,
-          y: rect.top + visible.top + visible.height / 2 };
-      }, html);
-      await page.mouse.click(point.x, point.y);
+      await page.locator('.mew-ocr-diff-text').filter({ hasText: html }).click();
       await page.waitForFunction(({ html, pdf }) => {
         return window.lastNotice?.notices[0]?.html === html && window.lastNotice?.notices[0]?.pdf === pdf;
       }, { html, pdf });
@@ -776,6 +785,8 @@ test('Monaco standalone renders native character and insertion decorations', asy
     assert.equal(await page.evaluate(() => 'HTML: ' + lastNotice.notices[0].html), 'HTML: X');
     assert.equal(await page.evaluate(() => 'PDF: ' + lastNotice.notices[0].pdf), 'PDF: Y');
     await page.locator('#diffHighlightBtn').click();
+    assert.equal(await page.locator('.mew-ocr-diff-text').count(), 2, 'provider 60 keeps source marks independent');
+    await page.evaluate(() => PdfSelection.setDiffHighlight(false, 'source'));
     await page.waitForFunction(() => !document.querySelector('.mew-ocr-diff-text,.mew-ocr-diff-line,.mew-pdf-selection-difference'));
     assert.equal(await page.locator('#diffHighlightBtn').getAttribute('aria-pressed'), 'false');
     assert.equal(await page.locator('#diffHighlightBtn').textContent(), '显示差异高亮');
@@ -794,6 +805,7 @@ test('Monaco standalone renders native character and insertion decorations', asy
     assert.equal(await page.locator('.mew-ocr-diff-text,.mew-ocr-diff-line,.mew-pdf-selection-difference').count(), 0, 'diff highlighting stays off after preparation and selection');
     assert.equal(await page.evaluate(() => editor.getValue()), '<p>' + await page.evaluate(() => passage) + '</p>');
     await page.locator('#diffHighlightBtn').click();
+    await page.evaluate(() => PdfSelection.setDiffHighlight(true, 'source'));
     await page.waitForSelector('.mew-ocr-diff-text');
     assert.equal(await page.locator('#diffHighlightBtn').getAttribute('aria-pressed'), 'true');
     await page.waitForFunction(async () => (await fetch('/api/reader/settings').then(response => response.json())).diffHighlight === true);
@@ -879,12 +891,12 @@ test('Monaco standalone renders native character and insertion decorations', asy
       document.getElementById('editor').style.width = '300px'; editor.layout();
       document.getElementById('stage').style.cssText = 'position:absolute;left:340px;top:0;width:700px;height:400px';
       document.querySelector('.textLayer span').textContent = passage.replace('an X', 'an "');
-      editor.getModel().setValue('<p>' + passage.replace('an X', 'an &ldquo;') + '</p>');
+      editor.getModel().setValue('<p>' + passage.replace('an X', 'an &lsquo;') + '</p>');
     });
     await page.waitForSelector('.mew-ocr-diff-text');
-    await page.locator('.mew-ocr-diff-text').click();
-    await page.waitForFunction(() => window.lastNotice?.notices[0]?.html === '“');
-    assert.equal(await page.evaluate(() => 'HTML: ' + lastNotice.notices[0].html), 'HTML: “');
+    await page.locator('.mew-ocr-diff-text').first().click();
+    await page.waitForFunction(() => window.lastNotice?.notices[0]?.html === '‘');
+    assert.equal(await page.evaluate(() => 'HTML: ' + lastNotice.notices[0].html), 'HTML: ‘');
     assert.equal(await page.evaluate(() => 'PDF: ' + lastNotice.notices[0].pdf), 'PDF: "');
     assert.ok(await page.evaluate(() => Number.isFinite(lastNotice.anchor.top)), 'selection publishes the PDF anchor');
     await page.evaluate(() => {
@@ -892,7 +904,7 @@ test('Monaco standalone renders native character and insertion decorations', asy
       PdfSelection.clear();
       document.querySelector('.textLayer').style.cssText = 'position:absolute;bottom:10px';
     });
-    await page.locator('.mew-ocr-diff-text').click();
+    await page.locator('.mew-ocr-diff-text').first().click();
     await page.waitForFunction(() => window.lastNotice);
     await page.evaluate(() => {
       const { editor, model, notices } = lastNotice, notice = notices[0], source = notice.source;
@@ -900,6 +912,8 @@ test('Monaco standalone renders native character and insertion decorations', asy
     });
     assert.equal(await page.evaluate(() => editor.getValue()), '<p>' + await page.evaluate(() => passage.replace('an X', 'an "')) + '</p>', 'quote correction replaces the complete HTML entity');
     const fixture = JSON.parse(await readFile(new URL('./fixtures/pdf-selection-me04.json', import.meta.url), 'utf8'));
+    // A curly double quote normalizes to a straight one. Introduce an editable mismatch.
+    fixture.html = fixture.html.replace('entwickeln.“', 'entwickeln.‘');
     await page.evaluate(fixture => {
       PdfSelection.clear();
       const layer = document.querySelector('.textLayer');
@@ -914,17 +928,17 @@ test('Monaco standalone renders native character and insertion decorations', asy
       editor.getModel().setValue(fixture.html);
       editor.revealPositionInCenter(editor.getModel().getPositionAt(fixture.html.indexOf('entwickeln.')));
     }, fixture);
-    await page.waitForFunction(() => [...document.querySelectorAll('.mew-ocr-diff-text')].at(-1)?.textContent === '“');
+    await page.waitForFunction(() => [...document.querySelectorAll('.mew-ocr-diff-text')].at(-1)?.textContent === '‘');
     await page.locator('.mew-ocr-diff-text').last().click();
-    await page.waitForFunction(() => window.lastNotice?.notices[0]?.html === '“');
-    assert.equal(await page.evaluate(() => 'HTML: ' + lastNotice.notices[0].html), 'HTML: “');
+    await page.waitForFunction(() => window.lastNotice?.notices[0]?.html === '‘');
+    assert.equal(await page.evaluate(() => 'HTML: ' + lastNotice.notices[0].html), 'HTML: ‘');
     assert.equal(await page.evaluate(() => 'PDF: ' + lastNotice.notices[0].pdf), 'PDF: "',
       'the rendered page popup excludes matching prose and the footnote');
     await page.evaluate(() => {
       const { editor, model, notices } = lastNotice, notice = notices[0], source = notice.source;
       editor.document.applyEdits(source.index.textEdits(source.start, source.end, notice.pdf), { editor: editor });
     });
-    assert.equal(await page.evaluate(() => editor.getValue()), fixture.html.replace('entwickeln.“', 'entwickeln."'),
+    assert.equal(await page.evaluate(() => editor.getValue()), fixture.html.replace('entwickeln.‘', 'entwickeln."'),
       'only the closing quote changes; paragraphs, formatting and footnote remain intact');
     await page.evaluate(() => editor.trigger('test', 'undo'));
     assert.equal(await page.evaluate(() => editor.getValue()), fixture.html, 'quote replacement undoes in one step');

@@ -16,7 +16,8 @@ test('batch advance skips the selected tail and consecutive matches but stops at
   const items = Array.from('abcdef', (_, sourceStart) => ({ sourceStart, sourceEnd: sourceStart + 1 }));
   const item = { sourceStart: 1, sourceEnd: 3, queueRange: [1, 2], selection: true };
   const group = { items: [item, { sourceStart: 3, sourceEnd: 6 }], edits: [] };
-  locator.reviewLists.set(item, group);
+  item.group = group;
+  locator.index.candidateEntry(item);
   const advance = () => locator.replacement({ item, items, position: 1, context: { documentModel } }, false).position;
   assert.equal(advance(), items.length);
   group.items[1].sourceStart = 4;
@@ -26,8 +27,8 @@ test('batch advance skips the selected tail and consecutive matches but stops at
   assert.equal(advance(), 3);
 });
 
-test('font replacement retains overlapping faults and batch validation stays atomic', () => {
-  for (const all of [false, true]) for (const conflict of [false, true]) {
+test('font replacement leaves overlapping faults alone and validates group conflicts atomically', () => {
+  for (const conflict of [false, true]) {
     const window = { addEventListener() {}, removeEventListener() {} }, providers = new Map();
     vm.runInNewContext(diffSource + '\n' + mappingSource, { window });
     const locator = new window.PdfReviewProvider.PdfLocator({}, { document: { createElement: () => ({}) } });
@@ -49,12 +50,10 @@ test('font replacement retains overlapping faults and batch validation stays ato
       id: String(i), sourceStart: start, sourceEnd: end, font: {},
       options: [{ id: 'format', edits: [{ start: at, end: at + 1, expected: source[at], text }] }]
     }));
-    const group = { items: [items[0]] };
-    locator.reviewLists.set(items[0], group);
-    locator.reviewLists.set(items, { index: locator.index,
-      edits: items.flatMap(item => item.options[0].edits) });
+    for (const item of items) locator.index.candidateEntry(item);
+    items[0].group = { items: conflict ? items.slice(0, 2) : [items[0]] };
     const apply = () => {
-      const result = providers.get('pdf-ocr').apply({ context: { editor, model, documentModel, source, version: 1 }, item: items[0], items, position: 0 }, all);
+      const result = providers.get('pdf-ocr').apply({ context: { editor, model, documentModel, source, version: 1 }, item: items[0], items, position: 0 });
       result.apply?.();
       return result;
     };
@@ -65,7 +64,7 @@ test('font replacement retains overlapping faults and batch validation stays ato
       assert.equal(undoStops, 0);
     } else {
       assert.equal(apply().offset, 3);
-      assert.equal(source, all ? '<p>ABc Def</p>' : '<p>ABc def</p>');
+      assert.equal(source, '<p>Abc def</p>');
       assert.equal(applications, 1);
       assert.equal(undoStops, 2);
     }
@@ -92,15 +91,11 @@ test('ME32-150 clicking a highlighted footnote digit opens its exact empty OCR c
     isOpenFor: () => false, openForSelection(...args) { opened = args; } };
   vm.runInNewContext(providerSource, { window, document: {}, setInterval: () => 0, clearInterval() {} });
   const notice = { html: '9', pdf: '', source: { index, start: 0, end: 1 } };
-  const reviewItems = locator.reviewItems;
-  let listenerRequest;
-  locator.reviewItems = function(context) {
-    listenerRequest = context.request;
-    return reviewItems.apply(this, arguments);
-  };
   await listeners.get('pdf-selection-difference')({ type: 'pdf-selection-difference', detail: { editor, model, pdf, notices: [notice], targets: [target] } });
   assert.ok(opened, 'the footnote filter must not discard an explicit digit click');
-  assert.equal(listenerRequest.notices[0], notice, 'candidate initialization receives the listener input directly');
+  assert.equal(window.PdfSelection.notice, notice);
+  assert.equal(opened[3].notice, notice);
+  assert.equal('notices' in opened[3], false);
   assert.equal('reviewRequest' in locator, false, 'listener input is never stored on the locator');
   assert.equal(opened[2], '0:1');
   const selected = opened[3].snapshot.selection;
@@ -110,7 +105,7 @@ test('ME32-150 clicking a highlighted footnote digit opens its exact empty OCR c
   assert.equal(api.applyTextEdits(source, selected.options[0].edits), source.replace('>9</a>', '></a>'));
   const onlyDigit = new api.PdfConnections(locator, source.replace(' starkem', 'kem'));
   onlyDigit.remember(0, onlyDigit.raw.length, target, { start: 0, end: target.raw.length });
-  assert.equal(reviewCandidates(onlyDigit, { fonts: false, edits: true, text: true, targets: [target] }).length, 0, 'default footnote filtering stays unchanged');
+  assert.equal(reviewCandidates(onlyDigit, { fonts: false, text: true, targets: [target] }).length, 0, 'default footnote filtering stays unchanged');
 });
 
 for (const splitMarkup of [false, true]) for (const query of ['WR', 'W', 'eWRr', 'WRrm\nhere.', 'WR+', 'W xx W']) {
@@ -146,12 +141,11 @@ for (const splitMarkup of [false, true]) for (const query of ['WR', 'W', 'eWRr',
     window.PdfSelection = { locator, savePreference() {}, editor, showReviewPointer(editor, items) { highlighted = items; } };
     window.ReplacementReview = { register(provider) { providers.set(provider.id, provider); return () => {}; } };
     vm.runInNewContext(providerSource, { window, document: {}, setInterval: () => 0, clearInterval() {} });
-    const provider = providers.get('pdf-ocr'), context = { editor, model, documentModel, source, request: { pdf, notice, targets: [target] } };
-    const result = await provider.locator.reviewItems(context), items = result.items;
-    const selections = locator.reviewLists.get(result.selection).items;
+    const provider = providers.get('pdf-ocr'), context = { editor, model, documentModel, source };
+    const result = locator.selectionReview(notice), items = result.items;
+    const selections = result.selection.group.items;
     assert.ok(!items.some(item => item.selection), 'selection groups do not reorder the original queue');
-    const prepared = locator.reviewLists.get(items);
-    assert.deepEqual(Array.from(prepared.entries), Array.from(items, item => item.pdfSource),
+    assert.deepEqual(Array.from(items, item => item.pdfSource.start), Array.from(items, item => item.sourceStart),
       'review entries follow the final source-index candidate order');
     for (const item of items.filter(item => item.font)) {
       const nearby = items.find(value => !value.font && value.sourceEnd >= item.sourceStart);
@@ -166,7 +160,7 @@ for (const splitMarkup of [false, true]) for (const query of ['WR', 'W', 'eWRr',
     assert.deepEqual(Array.from(selections, item => item.sourceStart), expected,
       'a single changed letter needs matching word context');
     const matches = selections;
-    assert.equal(locator.reviewLists.get(selections[0]).items, selections);
+    assert.equal(selections[0].group.items, selections);
     provider.onSelect(selections[0], context, items);
     assert.deepEqual(Array.from(highlighted, item => item.id), Array.from(matches, item => item.id),
       'selecting a term highlights every matching candidate');
@@ -205,7 +199,6 @@ for (const [pdfWord, preparedOnly, unmapped] of [['Ge-\nsinnung'], ['Gesin nung'
     if (!unmapped) index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
     if (preparedOnly) {
       const prepared = index.connections.get(target);
-      prepared.preparedRanges = prepared.ranges;
       prepared.ranges = [];
     }
 
@@ -226,13 +219,14 @@ for (const [pdfWord, preparedOnly, unmapped] of [['Ge-\nsinnung'], ['Gesin nung'
     const [id, , focusId, request] = opened, realTextChange = pdfWord.includes('sinnnng');
     assert.equal(id, 'pdf-ocr');
     assert.equal(focusId, realTextChange ? `0:${wordEnd}` : `font:0:${wordEnd}`);
-    const prepared = locator.review?.items;
+    const prepared = locator.completeReview().items;
     if (!realTextChange) assert.ok(prepared.some(item => item.font && item.id === focusId), 'font focus comes directly from the cached queue');
     const items = (await providers.get(id).locator.reviewItems({ model, source, request })).items;
     if (!realTextChange) assert.equal(items, prepared, 'opening the popup reuses the list prepared for the format click');
     const selected = request.snapshot.selection ?? items.find(item => item.id === focusId);
     assert.ok(selected, 'clicked candidate must exist instead of falling forward to boshafen');
-    assert.equal(!!selected.font, !realTextChange);
+    assert.equal(!!selected.fontRanges.length, true);
+    assert.equal(selected.textChanged, realTextChange);
     assert.ok(items.some(item => item.comparison?.pdf.includes('t')), 'later text fault remains available');
     const firstFont = items.findIndex(item => item.font);
     const laterText = items.findIndex(item => item.comparison?.pdf.includes('t'));
@@ -262,7 +256,8 @@ for (const kind of ['text', 'insertion', 'deletion', 'newline', 'format', 'word'
       prefix + old + 'rd', prefix + old + suffix, old, old];
     const paragraphs = tokens.map((token, at) => at < 5
       ? `${at === 1 ? 'Different' : 'Before𠀀'} ${token} ${at === 1 ? 'elsewhere.' : 'after.'}` : token);
-    const matching = kind === 'selection' ? [0, 1, 2, 3, 5, 6] : whole ? [0, 1, 5, 6] : [0, 1];
+    // Decisions 53–54: selecting the entire WR change keeps the same word boundary as clicking it.
+    const matching = whole ? [0, 1, 5, 6] : [0, 1];
     let source = paragraphs.map(text => `<p>${text}</p>`).join(''), version = 1, applications = 0, undoStops = 0;
     const documentModel = new FixtureDocument({ model: { getValue: () => source, getVersionId: () => version,
       getOffsetAt: position => position.column - 1, getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
@@ -277,7 +272,7 @@ for (const kind of ['text', 'insertion', 'deletion', 'newline', 'format', 'word'
       const text = at === 4 ? 'OTHER' : replacement;
       candidates.push({ id: String(at), sourceStart: a, sourceEnd: b,
         ...(format ? { text: old, font, htmlFont: index.formats[a] }
-          : { comparison: { html: old, pdf: text } }),
+          : { comparison: api.textDiff(old, text, true) }),
         options: [{ id: 'pdf', edits: format ? index.fontEdits(a, b, font)
           : kind === 'term' ? [{ start: index.starts[a], end: index.ends[b - 1], expected: old, text }]
             : index.textEdits(a, b, text) }] });
@@ -304,13 +299,12 @@ for (const kind of ['text', 'insertion', 'deletion', 'newline', 'format', 'word'
     vm.runInNewContext(providerSource, { window, document: {}, setInterval: () => 0, clearInterval() {} });
     const provider = providers.get('pdf-ocr'), context = { editor, model, documentModel, index, targets: [target] };
     index.candidates = () => candidates;
-    const shared = index.getDifferences();
-    const data = locator.cacheReview({ index, shared });
-    const { items, plans } = data;
-    for (const [i, item] of items.entries()) assert.equal(plans[i], item.options[0], 'suggestions reuse the candidate option');
-    const current = kind === 'selection' ? locator.selectionReview(data, {
-      html: old, pdf: replacement, source: { index, start: items[1].sourceStart, end: items[1].sourceEnd }
-    }).selection : items[1];
+    const data = locator.completeReview();
+    const { items } = data;
+    assert.equal(data.plans, undefined, 'queue reads do not prepare editor suggestions');
+    if (kind === 'selection') window.PdfSelection.notice = { html: old, pdf: replacement,
+      source: { index, start: items[1].sourceStart, end: items[1].sourceEnd } };
+    const current = kind === 'selection' ? locator.selectionReview().selection : items[1];
     const starts = matching.map(i => items[i].sourceStart);
     provider.onSelect(current, context, items);
     assert.deepEqual(Array.from(highlighted, item => item.sourceStart), starts, 'matching faults are highlighted with preview off');
@@ -355,13 +349,14 @@ test('prepared review lists share groups, entries and edits across consumers and
     bindSuggestions(editor, provide) { suggestionPlans = provide; } };
   vm.runInNewContext(providerSource, { window, document: {}, setInterval: () => 0, clearInterval() {} });
   const provider = providers.get('pdf-ocr');
-  const fontProvider = providers.get('pdf-font'), focusItems = [
+  assert.deepEqual([...providers.values()].filter(value => value.locator), [provider]);
+  const focusItems = [
     { sourceStart: 2, sourceEnd: 2 }, { sourceStart: 4, sourceEnd: 8, font: true }, { sourceStart: 10, sourceEnd: 12 }
   ], focusRequest = { notice: { source: { start: 2, end: 2 } } };
   assert.equal(provider.focusIndex, undefined, 'the review session owns candidate focus');
   focusRequest.notice.source = { start: 5, end: 6 };
-  assert.equal(!!provider.containsSelection(focusItems[1], focusRequest), false, 'text selection requires an exact range');
-  assert.equal(fontProvider.containsSelection(focusItems[1], focusRequest), true, 'font selection accepts an overlapping range');
+  assert.equal(!!provider.containsSelection(focusItems[0], focusRequest), false, 'text selection requires an exact range');
+  assert.equal(provider.containsSelection(focusItems[1], focusRequest), true, 'font selection accepts an overlapping range');
   const node = { ownerDocument: { defaultView: window }, classList: { toggle() {}, remove() {} } };
   let marks;
   const editor = { document: documentModel, getModel: () => model, getSelection: () => null, getDomNode: () => node,
@@ -373,8 +368,8 @@ test('prepared review lists share groups, entries and edits across consumers and
   assert.ok(locator.model === model, 'the locator owns the current editor model');
   const items = (await provider.locator.reviewItems(context)).items;
   assert.ok(locator.reviewItems().items === items, 'prepared callers use the same synchronous class entry');
-  assert.equal(locator.review.items, items, 'the locator owns the final review result');
-  assert.equal(locator.reviewLists.get(items), locator.review, 'sessions share the result rather than a copied cache');
+  assert.equal(index.prepared.review.items, items, 'the locator owns the final review result');
+  assert.equal(locator.completeReview(), index.prepared.review, 'connection owns the shared queue');
   const editorSourceIndex = locator.editorSourceIndex;
   locator.editorSourceIndex = function(...args) { editorSourceIndex.apply(this, args); };
   try {
@@ -382,24 +377,24 @@ test('prepared review lists share groups, entries and edits across consumers and
   } finally { locator.editorSourceIndex = editorSourceIndex; }
   assert.equal((await locator.reviewItems({ model, source, editor, signal: { aborted: true } })).items.length, 0,
     'cancelled initial loads do not publish candidates');
-  assert.equal(locator.review.items, items, 'cancelled work leaves the published result intact');
+  assert.equal(index.prepared.review.items, items, 'cancelled work leaves the published result intact');
   assert.ok(items.length >= 2);
   assert.equal((await provider.locator.reviewItems(context)).items, items, 'unchanged source reuses the full candidate list');
   assert.equal(context.index, undefined, 'the request does not own the source index');
   assert.equal(context.targets, undefined, 'targets belong to the class-owned source index');
-  const group = locator.reviewLists.get(items[0]).items;
+  const group = items[0].group.items;
   assert.equal(group.length, 2);
   let comparisons = 0;
   const comparison = items[0].comparison;
   Object.defineProperty(items[0], 'comparison', { get() { comparisons++; return comparison; }, configurable: true });
-  assert.equal(locator.reviewLists.get(items[0]).items, group);
+  assert.equal(items[0].group.items, group);
   assert.equal(comparisons, 0, 'prepared group lookup does not read or reclassify candidate text');
-  const entries = locator.reviewLists.get(group).entries;
-  assert.equal(locator.reviewLists.get(group).entries, entries);
-  assert.ok(entries[0] === group[0].pdfSource, 'pointer entries are the generated source records');
+  assert.equal(group[0].group.edits, undefined, 'no edits built before preview');
+  const entries = group.map(item => item.pdfSource);
   const state = { items, item: items[0], position: 0, context };
   assert.equal(provider.content(state, items[0]).edits, provider.content(state, items[0]).edits);
-  assert.equal(provider.content(state, items[0]).allEdits, provider.content(state, items[0]).allEdits);
+  assert.equal(provider.content(state, items[0]).allEdits, undefined);
+  assert.equal(index.prepared.review.edits, undefined);
   const applyEdits = editor.document.applyEdits, applied = [];
   editor.document.applyEdits = (edits) => { applied.push(edits); };
   try {
@@ -407,7 +402,7 @@ test('prepared review lists share groups, entries and edits across consumers and
       const result = provider.apply({ ...state, context: { ...context, version: model.getVersionId() } }, all);
       result.apply();
       assert.equal(JSON.stringify(applied.at(-1)),
-        JSON.stringify([...locator.reviewLists.get(all ? items : group).edits].sort((a, b) => a.start - b.start || a.end - b.end)),
+        JSON.stringify([...items[0].group.edits].sort((a, b) => a.start - b.start || a.end - b.end)),
         'application validates the prepared edits for the selected scope');
       const offset = index.starts[items[0].sourceStart];
       assert.equal(result.offset, offset + applied.at(-1).reduce((delta, edit) => delta
@@ -416,15 +411,15 @@ test('prepared review lists share groups, entries and edits across consumers and
   } finally { editor.document.applyEdits = applyEdits; }
   assert.equal(provider.content(state, items[0]).comparison, provider.content(state, items[0]).comparison, 'popup rows are reused through the existing comparison cache');
   provider.onSelect(items[0], context, items);
+  assert.equal(pointer[3], items[0]);
   assert.equal(pointer[1], group, 'the pointer receives the same group as preview and replacement');
-  const publish = () => listeners.get('pdf-selection-sources')({ detail: {
-    editor, pdf, enabled: false, diffEnabled: true } });
+  const publish = () => window.PdfReviewProvider.onSources(editor, pdf, false, true);
   publish();
   window.PdfSelection.editor = editor;
   const plans = suggestionPlans(model);
   assert.equal(suggestionPlans(model), plans, 'suggestions reuse the prepared plans');
   assert.equal(plans.length, items.length);
-  assert.equal(plans[0], items[0].options[0], 'completion reuses the existing replacement option');
+  for (const [i, item] of items.entries()) assert.equal(plans[i], item.options[0], 'suggestions reuse the candidate option');
   assert.equal(source.slice(plans[0].range.start, plans[0].range.end), 'teWRrm', 'completion retains the full pattern range');
   assert.equal(api.applyTextEdits(source, plans[0].edits), api.applyTextEdits(source, items[0].options[0].edits), 'pattern replacement preserves the original candidate result');
   assert.equal(pointer[1], items, 'default highlighting consumes the prepared review list');
@@ -435,39 +430,38 @@ test('prepared review lists share groups, entries and edits across consumers and
   const peerProviders = new Map(), peer = { ...window, PdfReviewProvider: api, addEventListener() {},
     ReplacementReview: { register(value) { peerProviders.set(value.id, value); return () => {}; } } };
   vm.runInNewContext(providerSource, { window: peer, document: {}, setInterval: () => 0, clearInterval() {} });
-  assert.equal(peer.PdfSelection.locator.reviewLists.get(items[0]).items, group);
-  assert.equal(peer.PdfSelection.locator.reviewLists.get(group).entries, entries);
+  assert.equal(peer.PdfSelection.locator.completeReview().items[0].group.items, group);
+  assert.equal(peer.PdfSelection.locator.completeReview().items[0].pdfSource, entries[0]);
   target.parts = [{ start: 0, end: target.raw.length, font: { bold: true, italic: true } }];
   target.fontVersion = 1;
   const fontUpdated = (await provider.locator.reviewItems(context)).items;
   assert.notEqual(fontUpdated, items, 'font updates replace the prepared candidate view');
-  window.PdfReviewProvider.setFontEnabled(false, 'bold', false);
+  locator.fontStyles = ['italic'];
   const stylesUpdated = (await provider.locator.reviewItems(context)).items;
   assert.notEqual(stylesUpdated, fontUpdated, 'style switches invalidate the view');
   const comparable = values => JSON.stringify(Array.from(values, ({ range, options }) => ({
     range, inlineClassName: options.inlineClassName, before: options.before, hoverMessage: options.hoverMessage })));
   for (const textEnabled of [true, false]) for (const styles of [[], ['italic'], ['bold'], ['italic', 'bold']]) {
-    provider.setEnabled(textEnabled);
-    window.PdfReviewProvider.setFontEnabled(false, undefined, false);
-    for (const style of styles) window.PdfReviewProvider.setFontEnabled(true, style, false);
-    const prepared = (await provider.locator.reviewItems(context)).items, data = locator.reviewLists.get(prepared);
-    const expected = comparable(sourceDecorations(index, reviewCandidates(index, { fonts: styles, edits: false, text: textEnabled, targets: [target], connections: data.shared.connections }), styles, textEnabled, item => window.PdfReviewProvider.sourceHover(item, model), editor.document));
+    locator.textEnabled = textEnabled;
+    locator.fontStyles = styles;
+    const data = await provider.locator.reviewItems(context);
+    const expected = comparable(sourceDecorations(index, reviewCandidates(index, { fonts: styles, text: textEnabled, targets: [target], connections: data.shared.connections }), editor.document, item => window.PdfReviewProvider.sourceHover(item, model)));
     const candidates = index.candidates;
     index.candidates = () => { throw new Error('source highlighting rebuilt prepared candidates'); };
     try {
-      listeners.get('pdf-selection-sources')({ detail: { editor, pdf, enabled: true, diffEnabled: true } });
+      window.PdfReviewProvider.onSources(editor, pdf, true, true);
       assert.equal(comparable(marks), expected, 'prepared source marks preserve text, font, caret and hover output');
     } finally { index.candidates = candidates; }
   }
-  provider.setEnabled(false);
+  locator.textEnabled = false;
   const textDisabled = (await provider.locator.reviewItems(context)).items;
   assert.equal(textDisabled.filter(item => !item.font).length, 0);
-  provider.setEnabled(true);
+  locator.textEnabled = true;
   source = source.replaceAll('WR', 'XX'); version++; documentModel.update(documentModel.content);
   context.source = source;
   await provider.locator.reviewItems(context);
   assert.notEqual(locator.index, index, 'editing selects a new source snapshot');
-  assert.notEqual(locator.reviewLists.get(group).entries[0].index, locator.index,
+  assert.notEqual(group[0].pdfSource.index, locator.index,
     'old entries remain attached to their original snapshot rather than being mutated');
   // An older font load may finish after the same model has changed again.
   let finishFonts;
@@ -515,8 +509,8 @@ test('a bracket selection batches the selected context but excludes other patter
   const provider = providers.get('pdf-ocr'), context = { editor, model, documentModel, source, version: 1 };
   index.candidates = () => items;
   index.getDifferences();
-  locator.cacheReview({ items, index });
-  assert.deepEqual(Array.from(locator.reviewLists.get(items[0]).items, item => item.id), ['0', '2']);
+  index.reviewCandidates({ items });
+  assert.deepEqual(Array.from(items[0].group.items, item => item.id), ['0', '2']);
   provider.onSelect(items[0], context, items);
   assert.deepEqual(Array.from(highlighted, item => item.id), ['0', '2']);
   provider.apply({ items, item: items[0], position: 0, context }, false).apply();

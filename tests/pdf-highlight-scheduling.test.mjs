@@ -12,7 +12,7 @@ assert.ok(start >= 0 && end > start);
 function scheduler(interaction = 0, edit = -Infinity) {
   const state = { now: 1000, calls: [], tasks: [], stopped: false, selecting: false, diffHighlight: true, sourceDiffHighlight: true, selectionHighlight: true,
     lastInteraction: interaction, lastEdit: edit, editIdleDelay: 350, preparationPages: new Set(), preparationTask: null,
-    contexts: [], reviewPointer: null, visiblePages: () => [2,3], schedule() {},
+    viewer: null, sourcePages: () => [], currentEditor: () => null, contexts: [], reviewPointer: null, visiblePages: () => [2,3], schedule() {},
     performance: { now: () => state.now }, warm: numbers => state.calls.push(numbers),
     setTimeout: (run, delay) => { state.tasks.push({ run, delay }); return state.tasks.length; } };
   vm.runInNewContext(source.slice(start, end), state);
@@ -119,6 +119,7 @@ function pointers() {
   const documentModel = new FixtureDocument({ model: { getVersionId: () => 1 } }), model = documentModel.model, editor = { document: documentModel, getModel: () => model }, pdf = {};
   const index = new FixtureConnections(locator(), { raw: 'abcdef' });
   const state = {
+    candidate: (sourceStart, sourceEnd) => ({ sourceStart, sourceEnd, pdfSource: index.entry(sourceStart, sourceEnd, true) }),
     ...scheduler(), viewer: { pdfDocument: pdf }, activeEditor: editor, layers: new Map(),
     defaultPointer: null, reviewPointer: null, revision: 0, timer: null,
     currentEditor: () => editor, select() {}, contexts: [], locationSearch: { pdf, locations: [] }, visiblePages: () => [],
@@ -132,15 +133,15 @@ function pointers() {
   }; this.api = api;
   ${section('  function currentPointer(', '  function resetPdf(')}
   ${section('  function schedule(', '  function attachEditor(')}
-  ${section('  function publishSources(', '  async function discoverPdf(')}
+  ${section('  function publishSources(', '  attachEditor(currentEditor()')}
   ${section('  async function refreshReviewPointer(', '  function publishDifferences(')}
   ${section('  async function refresh(run)', '\n})().catch')}`, state);
   return state;
 }
 
 test('default highlights cache populated and empty pointers before deferred refresh', async () => {
-  for (const items of [[{ sourceStart: 0, sourceEnd: 1 }], []]) {
-    const state = pointers();
+  for (const empty of [false, true]) {
+    const state = pointers(), items = empty ? [] : [state.candidate(0, 1)];
     state.api.showReviewPointer(state.activeEditor, items, items);
     assert.equal(state.tasks.length, 1, 'publication must not synchronously re-enter refresh');
     assert.equal(state.defaultPointer.entries.length, items.length);
@@ -149,14 +150,34 @@ test('default highlights cache populated and empty pointers before deferred refr
   }
 });
 
-test('explicit review pointers override the default and closing restores it', async () => {
-  const state = pointers();
-  state.api.showReviewPointer(state.activeEditor, [{ sourceStart: 0, sourceEnd: 1 }], 'default');
-  const fallback = state.defaultPointer;
-  state.api.showReviewPointer(state.activeEditor, [{ sourceStart: 3, sourceEnd: 5 }]);
+test('source edits retain painted PDF markers until fresh differences arrive', async () => {
+  const state = pointers(), editor = state.activeEditor;
+  state.api.showReviewPointer(editor, [state.candidate(0, 1)], 'before');
   await state.refreshReviewPointer();
-  assert.equal(state.painted[0].text, 'de');
-  assert.equal(state.visibleOnly, false, 'explicit pointers retain whole-document lookup');
+  let clears = 0;
+  state.review.highlights.clearHighlights = () => clears++;
+  editor.getModel().getVersionId = () => 2;
+  state.painted = null;
+  state.api.clearReviewPointer(editor);
+  await state.refreshReviewPointer();
+  assert.equal(clears, 0);
+  assert.equal(state.painted, null, 'never resolve stale source offsets');
+  state.api.showReviewPointer(editor, [], 'after');
+  await state.refreshReviewPointer();
+  assert.equal(state.painted.length, 0);
+  assert.equal(clears, 1);
+});
+
+test('PDF review keeps default differences visible alongside the selected difference', async () => {
+  const state = pointers();
+  state.api.showReviewPointer(state.activeEditor, [state.candidate(0, 1)], 'default');
+  const fallback = state.defaultPointer;
+  state.api.showReviewPointer(state.activeEditor, [state.candidate(3, 5)]);
+  state.contexts = state.reviewPointer.entries;
+  assert.equal(state.contexts[0].text, 'de');
+  await state.refreshReviewPointer();
+  assert.equal(state.painted[0].text, 'a');
+  assert.equal(state.visibleOnly, true);
   assert.equal(state.defaultPointer, fallback);
   state.api.clearReviewPointer(state.activeEditor);
   await state.refreshReviewPointer();
@@ -166,6 +187,33 @@ test('explicit review pointers override the default and closing restores it', as
   await state.refreshReviewPointer();
   assert.equal(state.defaultPointer, null, 'a pointer for the previous PDF must be discarded');
   assert.equal(state.reviewPointer, null);
+});
+
+test('only the active PDF difference loses its blue marker, even within one pattern group', async () => {
+  const state = pointers(), items = [state.candidate(0, 1), state.candidate(3, 5)];
+  state.visiblePages = () => [1];
+  state.viewer.getPageView = () => ({ div: {} });
+  state.options = {};
+  state.review.highlights.paintHighlight = () => {};
+  state.review.locator.findLocations = (_, entries) => entries.map(entry => ({
+    targets: [{ pageNumber: 1, source: { ...entry, candidateId: entry.start + ':' + entry.end } }]
+  }));
+  state.nativeBoxes = (_, queries, targets) => ({ boxes: state.markers = Array.from(targets, t => t.source.candidateId) });
+  state.api.showReviewPointer(state.activeEditor, items, items);
+  state.contexts = state.defaultPointer.entries;
+  for (const [active, other] of [['0:1', '3:5'], ['3:5', '0:1']]) {
+    state.api.showReviewPointer(state.activeEditor, items, undefined, { id: active });
+    await state.refreshReviewPointer();
+    assert.deepEqual(state.markers, [other]);
+  }
+  for (const [end, expected] of [[4, ['3:5']], [5, []]]) {
+    state.api.showReviewPointer(state.activeEditor, items, undefined, { selection: true, sourceStart: 0, sourceEnd: end });
+    await state.refreshReviewPointer();
+    assert.deepEqual(state.markers, expected, 'only fully enclosed differences lose their markers');
+  }
+  state.api.clearReviewPointer(state.activeEditor);
+  await state.refreshReviewPointer();
+  assert.deepEqual(state.markers, ['0:1', '3:5']);
 });
 
 test('visible-only pointers return available locations without extracting the volume', async () => {
@@ -212,7 +260,7 @@ test('highlight preparation and visible-page lookup tolerate an unattached PDF',
     assert.equal(state.visiblePages().length, 0);
     assert.doesNotThrow(() => state.warm());
     assert.doesNotThrow(() => state.warm([1]));
-    state.api.showReviewPointer(state.activeEditor, [{ sourceStart: 0, sourceEnd: 1 }]);
+    state.api.showReviewPointer(state.activeEditor, [state.candidate(0, 1)]);
     assert.equal(state.tasks.length, 0, 'an editor without a PDF must not start pointer mapping');
   }
 });

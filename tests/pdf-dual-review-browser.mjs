@@ -15,20 +15,22 @@ async function windowFocus(page, focused) {
 }
 try {
   const passage = 'A lengthy introductory passage establishes the source location with unique words. The reading has an X character in the middle. A second lengthy passage completes the unique context for this comparison. The ending contains a Q character for another comparison.';
-  await writeFile(path.join(fixture, 'a.html'), '<p>' + passage + '</p>');
+  const footnote = '<sup><a id="ZF2" href="#F2">2</a></sup>';
+  const ending = 'The letter was signed M.P. for Aberdeen. The next paragraph follows here.';
+  await writeFile(path.join(fixture, 'a.html'), '<p>' + passage + '</p>\n<p>' + ending.replace('M.P.', 'M.P.' + footnote) + '</p>');
   server = await startServer('server.js', 41884, ['-r', fixture]);
   browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
   const errors = [];
   context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
-  await context.route('**/api/reader/settings', route => route.fulfill({ json: { diffHighlight: false, selectionHighlight: false } }));
+  await context.route('**/api/reader/settings', route => route.fulfill({ json: { diffHighlight: true, selectionHighlight: true } }));
   const reader = await context.newPage();
   await reader.goto('http://127.0.0.1:41884/?file=a.html');
   await reader.waitForFunction(() => window.mewWorkbench?.editor.getValue().includes('an X'));
-  await reader.evaluate(text => {
+  await reader.evaluate(async text => {
     const stage = document.createElement('div');
     stage.style.cssText = 'position:fixed;left:500px;top:400px;width:700px;height:400px;background:white';
-    stage.innerHTML = '<div class="pdfViewer"><div class="page" style="position:relative;width:700px;height:400px"><div class="textLayer"><span></span></div></div></div>';
+    stage.innerHTML = '<div class="pdfViewer"><div class="page" style="position:relative;width:700px;height:400px"><div class="textLayer"><span role="presentation"></span></div></div></div>';
     stage.querySelector('span').textContent = text.replace('an X', 'an YYYYY').replace('a Q', 'a Z');
     document.body.append(stage);
     const div = stage.querySelector('.page');
@@ -38,8 +40,12 @@ try {
       pdfDocument: { numPages: 1, async getPage() { return { async getTextContent() {
         return { items: [{ str: div.textContent, transform: [1,0,0,1,0,500], width: 700, height: 20 }] };
       } }; } } };
-    window.ReaderUI = { getPdfViewer: () => mockViewer };
-  }, passage);
+    const pdfPage = await mockViewer.pdfDocument.getPage(1);
+    const view = mockViewer.getPageView(0);
+    mockViewer.pdfDocument.getPage = async () => pdfPage;
+    mockViewer.getPageView = () => ({ ...view, pdfPage });
+    window.ReaderUI = { getPdfViewer: () => mockViewer, getPdfSourcePages: () => [1] };
+  }, passage + ' ' + ending);
   const opened = reader.waitForEvent('popup');
   await reader.evaluate(() => window.open('/?file=a.html', 'dual-review-editor'));
   const editor = await opened;
@@ -50,7 +56,7 @@ try {
   await editor.waitForSelector('.mew-ocr-diff-text');
   await reader.waitForSelector('.mew-pdf-review-pointer');
   const sourceColors = () => editor.locator('.mew-ocr-diff-text').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
-  assert.ok((await sourceColors()).every(color => color === 'rgba(255, 166, 40, 0.3)'), 'normal differences stay gold');
+  assert.ok((await sourceColors()).every(color => color === 'rgba(0, 105, 204, 0.15)'), 'normal differences stay the default highlight');
   await reader.evaluate(() => {
     const original = PdfSelection.locator.reviewAnchors;
     PdfSelection.locator.reviewAnchors = function (entries, pdf) {
@@ -85,11 +91,11 @@ try {
   assert.deepEqual(await left.locator('[data-comparison]').allTextContents(), await right.locator('[data-comparison]').allTextContents());
   assert.equal(await left.locator('[data-apply]').getAttribute('aria-pressed'), 'false');
   assert.equal(await editor.locator('.mew-review-proposed').count(), 0);
-  assert.ok((await sourceColors()).every(color => color === 'rgba(255, 166, 40, 0.3)'), 'opening a popup preserves gold');
+  assert.ok((await sourceColors()).every(color => color === 'rgba(0, 105, 204, 0.15)'), 'opening a popup preserves the default highlight');
   await left.locator('[data-apply]').click();
   await editor.waitForSelector('.mew-review-proposed');
   assert.ok((await sourceColors()).length >= 2, 'fixture contains multiple differences');
-  assert.ok((await sourceColors()).every(color => color === 'rgba(235, 65, 65, 0.28)'), 'preview makes all source differences red');
+  assert.ok((await sourceColors()).every(color => color === 'rgba(0, 105, 204, 0.15)'), 'preview preserves source highlights');
   await reader.waitForSelector('.mew-pdf-review-pointer.mew-review-preview');
   await besideCurrent();
   const firstAnchor = await reader.evaluate(() => activePopupAnchor.sourceStart);
@@ -101,12 +107,12 @@ try {
   });
   await reader.evaluate(() => { mockViewer.container.style.height = '400px'; dispatchEvent(new Event('resize')); });
   assert.ok((await reader.locator('.mew-pdf-review-pointer > div').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor)))
-    .every(color => color === 'rgba(235, 65, 65, 0.28)'), 'preview makes PDF differences red');
+    .every(color => color === 'rgba(0, 105, 204, 0.15)'), 'preview preserves PDF highlights');
   await reader.waitForTimeout(400);
   await reader.evaluate(() => {
     window.previewPreparations = 0;
-    const proto = PdfSelectionDiff.PdfConnections.prototype, prepare = proto.prepare;
-    proto.prepare = function (...args) { ++window.previewPreparations; return prepare.apply(this, args); };
+    const proto = PdfSelectionDiff.PdfConnections.prototype, prepare = proto.candidates;
+    proto.candidates = function (...args) { ++window.previewPreparations; return prepare.apply(this, args); };
   });
   assert.notEqual(await editor.locator('.mew-review-proposed').first().evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
   assert.notEqual(await editor.locator('.mew-review-current').first().evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
@@ -119,7 +125,7 @@ try {
     assert.equal(await right.locator('[data-apply]').getAttribute('aria-pressed'), String(enabled));
     await editor.waitForFunction(enabled => !!document.querySelector('.mew-review-proposed') === enabled, enabled);
     await reader.waitForSelector('.mew-pdf-review-pointer');
-    assert.ok((await sourceColors()).every(color => color === (enabled ? 'rgba(235, 65, 65, 0.28)' : 'rgba(255, 166, 40, 0.3)')));
+    assert.ok((await sourceColors()).every(color => color === 'rgba(0, 105, 204, 0.15)'));
     await reader.waitForFunction(enabled => document.querySelector('.mew-pdf-review-pointer')?.classList.contains('mew-review-preview') === enabled, enabled);
     assert.equal(await editor.evaluate(() => mewWorkbench.editor.getValue()), unchanged, 'preview never applies the proposed replacement');
     const prepared = await reader.evaluate(() => previewPreparations);
@@ -173,7 +179,7 @@ try {
   });
   assert.equal(await left.isHidden(), true, 'clicking elsewhere inside the editor closes the popup');
   assert.equal(await right.isHidden(), true);
-  assert.ok((await sourceColors()).every(color => color === 'rgba(255, 166, 40, 0.3)'), 'closing preview restores gold');
+  assert.ok((await sourceColors()).every(color => color === 'rgba(0, 105, 204, 0.15)'), 'closing preview restores the default highlight');
   await reader.waitForFunction(() => !document.querySelector('.mew-pdf-review-pointer.mew-review-preview'));
   await reader.locator('#reviewBtn').click();
   await left.waitFor({ state: 'visible' });
@@ -256,6 +262,35 @@ try {
     assert.equal(await reader.locator('.mew-pdf-selection-highlight:not(.mew-pdf-review-pointer)').count(), 0,
       `${dismiss}: dismissing preview clears the linked PDF selection`);
   }
+  await windowFocus(editor, true);
+  const drag = await editor.evaluate(footnote => {
+    const e = mewWorkbench.editor, model = e.getModel(), text = model.getValue();
+    const start = text.indexOf(footnote), end = start + footnote.length, drop = text.indexOf('M.P.');
+    const box = e.getDomNode().getBoundingClientRect();
+    const point = offset => {
+      const p = e.getScrolledVisiblePosition(model.getPositionAt(offset));
+      return { x: box.left + p.left, y: box.top + p.top + p.height / 2 };
+    };
+    return { start: point(start), end: point(end), grab: point(start + 10), drop: point(drop),
+      moved: text.slice(0, drop) + footnote + text.slice(drop, start) + text.slice(end) };
+  }, footnote);
+  await editor.mouse.move(drag.start.x, drag.start.y);
+  await editor.mouse.down();
+  await editor.mouse.move(drag.end.x, drag.end.y, { steps: 20 });
+  await editor.mouse.up();
+  await left.waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await left.locator('[data-comparison] mark').first().textContent(), '2');
+  const selected = () => editor.evaluate(() => mewWorkbench.editor.getModel().getValueInRange(mewWorkbench.editor.getSelection()));
+  assert.equal(await selected(), footnote);
+  await editor.mouse.move(drag.grab.x, drag.grab.y);
+  await editor.mouse.down();
+  await editor.waitForTimeout(400);
+  assert.equal(await selected(), footnote, 'holding the selected markup outside the diff keeps the full selection');
+  await editor.mouse.move(drag.drop.x, drag.drop.y, { steps: 12 });
+  await editor.mouse.up();
+  assert.equal(await editor.evaluate(() => mewWorkbench.editor.getValue()), drag.moved, 'Monaco moves the entire selected footnote');
+  await editor.keyboard.press('Control+z');
+  assert.equal(await editor.evaluate(() => mewWorkbench.editor.getValue()), unchanged.replace('an X', 'an kX'));
   await reader.evaluate(() => PdfSelection.stop());
   await editor.evaluate(async () => {
     const e = mewWorkbench.editor, source = e.getValue();

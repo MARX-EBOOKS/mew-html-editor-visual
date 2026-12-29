@@ -1,12 +1,16 @@
-import { reviewCandidates } from './support/pdf-harness.mjs';
-import { DocumentModel as FixtureDocument } from './support/pdf-harness.mjs';
-import { sourceDecorations } from './support/pdf-harness.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
 import test from 'node:test';
-import { engineSource, engine, reviewProvider } from './support/pdf-harness.mjs';
+import { DocumentModel as FixtureDocument, engine, connectionParts, reviewCandidates, reviewProvider, sourceDecorations } from './support/pdf-harness.mjs';
 const pdfApi = engine();
+
+test('layout anchors cross one OCR substitution between matching letters only', () => {
+  const extend = (pdf, html, at, step) => Array.from(pdfApi.extendPageRange(pdf, html, at, at, step, null));
+  assert.deepEqual(extend('neae', 'neue', 4, -1), [0, 0]);
+  assert.deepEqual(extend('neae', 'neue', 0, 1), [4, 4]);
+  assert.deepEqual(extend('nxae', 'neue', 4, -1), [3, 3]);
+  assert.deepEqual(extend('ne e', 'neue', 4, -1), [3, 3]);
+});
 
 test('offset edit transactions are atomic data operations independent of an editor', () => {
   const api = engine(), edits = [{ start: 4, end: 5, text: 'Y', expected: 'e' }, { start: 1, end: 2, text: 'XX', expected: 'b' }];
@@ -18,18 +22,20 @@ test('offset edit transactions are atomic data operations independent of an edit
   assert.throws(() => api.applyEdits({ source: 'abcdef', edits: [{ start: 1, end: 3, text: '' }, { start: 2, end: 4, text: '' }] }), /重叠/);
 });
 
-test('the update controller owns confirmed pairs while temporary selections use live connections', () => {
+// Decision 81: looking up a selection cannot add temporary pairs.
+test('the update controller owns the same pairs as selection lookup', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const index = new api.PdfConnections(locator, 'Alpha unique selected word beta.'), target = new api.PdfConnections(locator, index.raw);
   assert.equal(Object.getPrototypeOf(index).constructor, api.PdfConnections);
   index.connect([target]);
   const pairs = index.pairs, start = index.raw.indexOf('selected');
   assert.ok(Array.isArray(pairs));
-  const selection = index.remember(start, start + 8, target, { start, end: start + 8 });
+  index.remember = () => assert.fail("a query cannot write a connection");
+  const selection = index.range(target, start, start + 8).connection;
   assert.equal(index.pairs, pairs);
-  assert.ok(index.livePairs.includes(selection));
+  assert.ok(pairs.includes(selection));
   index.connect([target]);
-  assert.ok(!index.pairs.includes(selection));
+  assert.equal(index.pairs, pairs);
   assert.equal(index.range(target, start, start + 8).connection, selection);
 });
 
@@ -59,8 +65,7 @@ test('indexed missing ranges preserve pairwise font overlap decisions at every b
   source.formats = source.formats.map(style => ({ ...style, tags: [] }));
   const fontItems = Array.from({ length: 120 }, (_, i) => ({ start: i * 3 + 1, end: i * 3 + 2, font: { italic: true, bold: false } }));
   const connection = new api.diffIndex(source.raw, source.raw);
-  connection.editorDiff = { fontItems };
-  source.compare = () => connection.editorDiff;
+  source.fontSpans = () => fontItems.map(({ start, end, font }) => ({ sourceStart: start, sourceEnd: end, font }));
   let seed = 731;
   const next = () => seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
   for (let round = 0; round < 100; round++) {
@@ -69,7 +74,7 @@ test('indexed missing ranges preserve pairwise font overlap decisions at every b
       return { missing: true, sourceStart: start, sourceEnd: start + next() % 12 };
     });
     const expected = fontItems.filter(item => !missing.some(value => value.sourceStart < item.end && value.sourceEnd > item.start));
-    const actual = reviewCandidates(source, { items: missing, fonts: ['italic'], edits: false, connections: [connection] }).filter(item => item.font);
+    const actual = reviewCandidates(source, { items: missing, fonts: ['italic'], connections: [connection] }).filter(item => item.font);
     assert.deepEqual(actual.map(item => item.sourceStart), expected.map(item => item.start));
   }
 });
@@ -81,7 +86,7 @@ test('ME08-432 joined derZuver retains der and maps the final sentence across an
     const html = fixture.source.replace(/\r?\n/g, newline), index = new api.PdfConnections(locator, html);
     const target = new api.PdfConnections(locator, { raw, parts: [] });
     index.connect([target]);
-    const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const candidates = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     const der = index.raw.lastIndexOf('der Zuverlässigkeit');
     assert.ok(!candidates.some(c => c.sourceStart >= der && c.sourceStart <= der + 4 && c.comparison.pdf.trim() === 'der'),
       'the same der cannot be counted again in the following passage');
@@ -108,7 +113,7 @@ test('ME08-412 OCR spacing preserves des and prepares the complete footnote dash
     const index = new api.PdfConnections(locator, html);
     const target = new api.PdfConnections(locator, { raw: fixture.pdf.replace('Gestalt des.', `Gestalt${space}des.`), parts: [] });
     index.connect([target]);
-    const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const candidates = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     const des = index.raw.indexOf('des deutschen'), missing = des + 4;
     const word = candidates.filter(c => c.sourceStart < missing + 9 && c.sourceEnd > des);
     assert.equal(word.length, 1);
@@ -118,17 +123,16 @@ test('ME08-412 OCR spacing preserves des and prepares the complete footnote dash
     const at = index.raw.indexOf(`597${dash}601`) + 3;
     const item = candidates.find(c => c.sourceStart === at && c.sourceEnd === at + 1);
     assert.ok(item, 'dash is a replacement on first preparation, not a missing -601 insertion');
-    assert.deepEqual({ ...item.comparison }, { html: dash, pdf: '-' });
+    assert.deepEqual([item.comparison.html, item.comparison.pdf], [dash, '-']);
     const hit = index.range(target, at, at + 1, false, undefined, true);
     assert.equal(target.raw.slice(hit.start, hit.end), '-');
     assert.ok(api.applyTextEdits(html, item.options[0].edits).includes('597-601'));
-    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target, false) }), true, true, undefined, new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }));
+    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: index.targetConnections(target) }), new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }));
     assert.ok(marks.some(m => m.range.startColumn === index.starts[at] + 1 && m.range.endColumn === index.ends[at] + 1));
     assert.ok(!marks.some(m => m.range.startColumn <= index.starts[des + 2] + 1 && m.range.endColumn > index.starts[des] + 1));
-    for (const connection of index.targetConnections(target, false)) {
-      const diff = index.compare(connection);
-      assert.equal(diff.parts.map(p => p.html).join(''), index.raw.slice(connection.start, connection.end));
-      assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
+    for (const connection of index.targetConnections(target)) {
+      assert.equal(connection.parts.map(p => p.html).join(''), index.raw.slice(connection.start, connection.end));
+      assert.equal(connection.parts.map(p => p.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
     }
   }
 });
@@ -145,7 +149,7 @@ test('ME08-411 clicking the repeated re removes exactly one copy', async () => {
   const repeated = items.filter(item => item.sourceStart >= at && item.sourceStart < at + 12);
   assert.equal(repeated.length, 1);
   const [item] = repeated;
-  assert.deepEqual({ ...item.comparison }, { html: 're', pdf: '' });
+  assert.deepEqual([item.comparison.html, item.comparison.pdf], ['re', '']);
   const hit = index.range(page, item.sourceStart, item.sourceEnd, false, undefined, true);
   assert.equal(page.raw.slice(hit.start, hit.end), '');
   assert.ok(api.applyTextEdits(fixture.source, item.options[0].edits).includes('durch Prahlereien mit'));
@@ -224,7 +228,7 @@ test('ME08-364 wrapped title compounds keep both sides of the anchor boundary', 
       const reverse = index.range(target, hit.start, hit.end, true);
       assert.equal(index.raw.slice(reverse.start, reverse.end), `Kossuths${hyphen}Bündnis`);
     }
-    const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const candidates = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     assert.ok(candidates.length, 'unrelated real OCR differences remain reviewable');
     assert.ok(candidates.every(item => item.sourceStart >= end), 'no false title insertion');
     const corrected = api.applyTextEdits(source, candidates.flatMap(item => item.options[0].edits));
@@ -240,8 +244,8 @@ test('ME05-486 joined PDF words retain matching text at passage edges', async ()
     const source = missing ? fixture.source.replace('Unsre ', '') : fixture.source;
     const index = new api.PdfConnections(locator, source), target = new api.PdfConnections(locator, { raw: fixture.pdf });
     index.connect([target]);
-    const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
-    assert.deepEqual(Array.from(candidates, item => ({ ...item.comparison })), missing
+    const candidates = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
+    assert.deepEqual(Array.from(candidates, ({ comparison: { html, pdf } }) => ({ html, pdf })), missing
       ? [{ html: '×', pdf: 'X' }, { html: '', pdf: 'Unsre' }] : []);
     if (missing) {
       const corrected = api.applyTextEdits(source, candidates.find(item => item.comparison.pdf === 'Unsre').options[0].edits);
@@ -263,7 +267,7 @@ test('ME05-284 wrapped words and dash variants do not create text highlights', a
     locator.getDocumentIndex = () => target;
     const pdf = {}, index = new api.PdfConnections(locator, source);
     index.connect([target], pdf);
-    const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const candidates = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     assert.ok(candidates.length, 'real OCR errors remain reviewable');
     for (const item of candidates) {
       assert.ok(!/Wo|ist|dem|–/.test(item.comparison.html + item.comparison.pdf),
@@ -274,8 +278,8 @@ test('ME05-284 wrapped words and dash variants do not create text highlights', a
       getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
     const revised = locator.editorSourceIndex(documentModel, [target]);
     revised.connect([target], pdf);
-    assert.equal(reviewCandidates(revised, { fonts: false, edits: true, text: true, targets: [target] }).length, 0, 'replaced text stays corrected after remapping');
-    assert.equal(sourceDecorations(revised, reviewCandidates(revised, { fonts: true, edits: false, text: true, targets: [], connections: revised.targetConnections(target, false) }), true, true, undefined, documentModel).length, 0);
+    assert.equal(reviewCandidates(revised, { fonts: false, text: true, targets: [target] }).length, 0, 'replaced text stays corrected after remapping');
+    assert.equal(sourceDecorations(revised, reviewCandidates(revised, { fonts: true, text: true, targets: [], connections: revised.targetConnections(target) }), documentModel).length, 0);
   }
 });
 
@@ -288,13 +292,13 @@ test('ME05-284 a real missing letter disappears from review after replacement', 
   const documentModel = new FixtureDocument({ model: { getValue: () => source, getVersionId: () => version } }), model = documentModel.model;
   const pdf = {}, index = locator.editorSourceIndex(documentModel, [target]);
   index.connect([target], pdf);
-  const missing = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).find(item => item.comparison.pdf === 'n');
+  const missing = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).find(item => item.comparison.pdf === 'n');
   assert.ok(missing, 'a real missing letter must still be detected');
   source = api.applyTextEdits(source, missing.options[0].edits); version++; documentModel.update(documentModel.content);
   assert.ok(source.includes('Kölnischen Zeitung'));
   const revised = locator.editorSourceIndex(documentModel, [target]);
   revised?.connect([target], pdf);
-  assert.equal(reviewCandidates(revised, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.comparison.pdf === 'n'), false);
+  assert.equal(reviewCandidates(revised, { fonts: false, text: true, targets: [target] }).some(item => item.comparison.pdf === 'n'), false);
 });
 
 test('ME05-389 OCR error near the final anchor retains the complete font correction', async () => {
@@ -307,13 +311,13 @@ test('ME05-389 OCR error near the final anchor retains the complete font correct
   const hit = index.range(target, start, end, false, undefined, true);
   assert.ok(hit, 'the final attribution stays in the confirmed alignment');
   assert.equal(target.raw.slice(hit.start, hit.end), 'Geschrieben vyn Friedrich Engels.');
-  const item = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: index.targetConnections(target, false) }).find(item => item.sourceStart === start);
+  const item = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: index.targetConnections(target) }).find(item => item.sourceStart === start);
   assert.equal(item?.text, text, 'surplus bold is detected across the OCR error and matching suffix');
   const corrected = api.applyTextEdits(fixture.source, item.options[0].edits);
   assert.equal(corrected, fixture.source.replace(`<b>${text}</b>`, text), 'only formatting changes');
-  assert.ok(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.comparison.html === 'o' && item.comparison.pdf === 'y'));
+  assert.ok(reviewCandidates(index, { fonts: false, text: true, targets: [target] }).some(item => item.comparison.html === 'o' && item.comparison.pdf === 'y'));
   const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target, false) }), true, true, undefined, documentModel);
+  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: index.targetConnections(target) }), documentModel);
   assert.ok(marks.some(mark => mark.options.description === 'PDF font difference'
     && fixture.source.slice(mark.range.startColumn - 1, mark.range.endColumn - 1) === text));
   assert.ok(marks.some(mark => mark.options.description === 'PDF OCR text difference'
@@ -327,14 +331,14 @@ test('ME05-398 missing word prefix shares the highlight, click mapping and repla
     const index = new api.PdfConnections(locator, source), target = new api.PdfConnections(locator, { raw: fixture.pdf });
     locator.getDocumentIndex = () => target;
     index.connect([target], {});
-    const at = index.raw.indexOf('versammlung'), item = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).find(item => item.sourceStart === at);
+    const at = index.raw.indexOf('versammlung'), item = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).find(item => item.sourceStart === at);
     assert.equal(item?.comparison.html, '');
     assert.equal(item?.comparison.pdf, 'Vereinbarungs');
     assert.equal(item.sourceEnd, at);
     const hit = index.range(target, at, at, false, undefined, true);
     assert.equal(target.raw.slice(hit.start, hit.end), 'Vereinbarungs');
     const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target, false) }), true, true, undefined, documentModel);
+    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: index.targetConnections(target) }), documentModel);
     const mark = marks.find(mark => mark.options.before?.inlineClassName === 'mew-ocr-diff-insert'
       && mark.range.startColumn - 1 === source.indexOf('versammlung') && mark.range.endColumn - 1 === source.indexOf('versammlung'));
     assert.ok(mark, 'the missing prefix has its own clickable insertion caret');
@@ -346,7 +350,7 @@ test('ME05-398 missing word prefix shares the highlight, click mapping and repla
     assert.equal(corrected, source.replace('Auflösung der versammlung', 'Auflösung der Vereinbarungsversammlung'));
     const revised = new api.PdfConnections(locator, corrected);
     revised.connect([target], {});
-    assert.ok(!reviewCandidates(revised, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.comparison.pdf.includes('Vereinbarungs')));
+    assert.ok(!reviewCandidates(revised, { fonts: false, text: true, targets: [target] }).some(item => item.comparison.pdf.includes('Vereinbarungs')));
   }
 });
 
@@ -360,9 +364,9 @@ test('ME05-281 repeated anchors across a broken word preserve the complete passa
   const hit = index.range(target, start, end, false, undefined, true);
   assert.ok(hit);
   assert.equal(api.significantText(target.raw.slice(hit.start, hit.end)), 'Anforderungen');
-  const candidates = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const candidates = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   assert.equal(candidates.some(item => item.sourceStart < end && item.sourceEnd > start), false);
-  assert.deepEqual(Array.from(candidates, item => ({ ...item.comparison })), [{ html: 'h', pdf: 'b' }, { html: 'lb', pdf: 'ih' }]);
+  assert.deepEqual(Array.from(candidates, ({ comparison: { html, pdf } }) => ({ html, pdf })), [{ html: 'h', pdf: 'b' }, { html: 'lb', pdf: 'ih' }]);
 });
 
 test('ME05-281 trailing whitespace cannot become a replacement from the next page header', async () => {
@@ -376,13 +380,13 @@ test('ME05-281 trailing whitespace cannot become a replacement from the next pag
         transform: [1, 0, 0, 1, 0, 100], width: 100, height: 10 }] })
     }) };
     index.connect([page], pdf);
-    const before = Array.from(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [page] }), item => ({ ...item.comparison }));
+    const before = Array.from(reviewCandidates(index, { fonts: false, text: true, targets: [page] }), item => ({ ...item.comparison }));
     const full = await locator.indexDocument(pdf);
     index.connect([page, full], pdf);
-    assert.deepEqual(Array.from(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [page, full] }), item => ({ ...item.comparison })), before);
+    assert.deepEqual(Array.from(reviewCandidates(index, { fonts: false, text: true, targets: [page, full] }), item => ({ ...item.comparison })), before);
     for (const connection of index.targetConnections(full))
       assert.equal(full.raw.slice(full.pages[0].end, connection.targetEnd).trim(), '', 'next page text stays outside the confirmed connection');
-    const edits = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [full] }).flatMap(item => item.options[0].edits);
+    const edits = reviewCandidates(index, { fonts: false, text: true, targets: [full] }).flatMap(item => item.options[0].edits);
     assert.ok(!api.applyTextEdits(index.source, edits).includes('Karl'), 'batch replacement cannot append the next header');
   }
 });
@@ -475,7 +479,8 @@ test('font detection preserves unknown attributes and merges only compatible UTF
   assert.equal(hover, 'HTML: *Wort*\n\nPDF: **Wort**');
 });
 
-test('text and formatting corrections preserve tag boundaries and equivalent punctuation', () => {
+// Decisions 48 and 50 keep typographic ellipses distinct from three dots.
+test('text and formatting corrections preserve tag boundaries and folded quotes', () => {
   const api = engine();
   const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const source = '<p><i>liebe</i>“ …</p>\n<p>later <b>abc</b>.</p>';
@@ -483,17 +488,17 @@ test('text and formatting corrections preserve tag boundaries and equivalent pun
   const index = locator.editorSourceIndex(documentModel);
   const target = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw: index.raw.replace('liebe“ …', 'Liebe" ...').replace('abc', 'xyz') });
   index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
-  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   assert.deepEqual(Array.from(items, item => [item.comparison.html, item.comparison.pdf]),
-    [['l', 'L'], ['abc', 'xyz']]);
+    [['l', 'L'], ['…', '...'], ['abc', 'xyz']]);
   const updated = api.applyTextEdits(source, items.flatMap(item => item.options[0].edits));
-  assert.equal(updated, '<p><i>Liebe</i>“ …</p>\n<p>later <b>xyz</b>.</p>', 'merged edits preserve inline tags');
+  assert.equal(updated, '<p><i>Liebe</i>“ ...</p>\n<p>later <b>xyz</b>.</p>', 'merged edits preserve inline tags');
 
   const formatted = '<p><i>a</i><b>b</b> <i>c</i><b>d</b></p>\n<p><i>E</i><b>F</b></p>';
   const formatIndex = locator.editorSourceIndex(new FixtureDocument({ model: { getValue: () => formatted, getVersionId: () => 1 } }));
   const regular = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw: formatIndex.raw, parts: [{ start: 0, end: formatIndex.raw.length, font: { italic: false, bold: false } }] });
   const connection = formatIndex.remember(0, formatIndex.raw.length, regular, { start: 0, end: regular.raw.length });
-  const formats = reviewCandidates(formatIndex, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] });
+  const formats = reviewCandidates(formatIndex, { items: [], fonts: ['italic', 'bold'], connections: [connection] });
   assert.equal(formats.map(item => item.text).join(''), 'abcdEF');
   const plain = api.applyTextEdits(formatted, formats.flatMap(item => item.options[0].edits));
   assert.equal(plain, '<p>ab cd</p>\n<p>EF</p>');
@@ -556,7 +561,7 @@ test('page-uniform styles become unknown independently of other pages', async ()
       for (const htmlStyle of [false, true]) {
         const index = new api.PdfConnections(locator, htmlStyle ? '<b><i>' + full.raw + '</i></b>' : full.raw);
         const connection = index.remember(0, full.raw.length, full, 0, full.raw.length);
-        const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] });
+        const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] });
         const knownMismatch = styles[0].some(value => value === false && htmlStyle);
         assert.equal(items.length > 0, knownMismatch);
       }
@@ -592,15 +597,14 @@ test('text and font differences coexist across changed text with uniform PDF fon
     const target = new api.PdfConnections(locator, { raw: pdf,
       parts: [{ start: 0, end: pdf.length, font: { bold: true, italic: false } }] });
     const connection = index.remember(0, html.length, target, { start: 0, end: pdf.length });
-    const diff = { parts: [new api.diffIndex(html, pdf)] };
-    connection.editorDiff = diff;
-    const fonts = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] });
+    connection.parts = connectionParts([[html, pdf]]);
+    const fonts = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] });
     assert.deepEqual(Array.from(fonts, item => item.text), [html]);
-    assert.ok(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).length, 'font detection retains the text candidate');
+    assert.ok(reviewCandidates(index, { fonts: false, text: true, targets: [target] }).length, 'font detection retains the text candidate');
     assert.equal(api.applyTextEdits(html, fonts[0].options[0].edits), `<b>${html}</b>`);
     target.parts = [{ start: 0, end: 1, font: { bold: true } },
       { start: 1, end: pdf.length, font: { bold: false } }];
-    if (pdf.length > 1) assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] }).length, 0,
+    if (pdf.length > 1) assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] }).length, 0,
       'unaligned text spanning conflicting PDF fonts has no inferred format edit');
   }
 });
@@ -614,11 +618,11 @@ test('wrong OCR readings retain eligible styles across font names and HTML-only 
       start: i, end: i + 1, font: { name: `Face${i % 2}`, bold: false, italic: false }
     })) });
     const connection = index.remember(0, text.length, target, { start: 0, end: pdf.length });
-    const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] });
+    const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] });
     assert.equal(items.length, 1);
     assert.equal(items[0].text, text, 'the correction covers the complete HTML bold span');
     assert.equal(api.applyTextEdits(html, items[0].options[0].edits), text, 'format correction preserves the HTML reading');
-    assert.ok(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).length, 'OCR text remains separately reviewable');
+    assert.ok(reviewCandidates(index, { fonts: false, text: true, targets: [target] }).length, 'OCR text remains separately reviewable');
   }
   const index = new api.PdfConnections(locator, '<b>AxB</b>');
   const target = new api.PdfConnections(locator, { raw: 'AB', parts: [
@@ -626,7 +630,7 @@ test('wrong OCR readings retain eligible styles across font names and HTML-only 
     { start: 1, end: 2, font: { bold: true, italic: false } }
   ] });
   const connection = index.remember(0, 3, target, { start: 0, end: 2 });
-  assert.deepEqual(Array.from(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] }), item => item.text), ['A'],
+  assert.deepEqual(Array.from(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] }), item => item.text), ['A'],
     'an HTML-only character between conflicting styles has no inferred bold correction');
   const mixed = new api.PdfConnections(locator, '<b><i>WRONG</i></b>');
   target.raw = 'RIGHT';
@@ -635,13 +639,13 @@ test('wrong OCR readings retain eligible styles across font names and HTML-only 
     { start: 2, end: 5, font: { bold: false, italic: true } }
   ];
   const changed = { target, start: 0, end: 5, targetStart: 0, targetEnd: 5,
-    editorDiff: { parts: [new api.diffIndex('WRONG', 'RIGHT')] } };
-  const eligible = reviewCandidates(mixed, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [changed] });
+    parts: connectionParts([['WRONG', 'RIGHT']]) };
+  const eligible = reviewCandidates(mixed, { items: [], fonts: ['italic', 'bold'], connections: [changed] });
   assert.equal(api.applyTextEdits(mixed.source, eligible[0].options[0].edits), '<i>WRONG</i>',
     'uniform bold is corrected while mixed italic stays unchanged');
   target.parts[1].font.bold = null;
   target.fontVersion = (target.fontVersion || 0) + 1;
-  assert.equal(reviewCandidates(mixed, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [changed] }).length, 0, 'unknown bold prevents an inferred edit');
+  assert.equal(reviewCandidates(mixed, { items: [], fonts: ['italic', 'bold'], connections: [changed] }).length, 0, 'unknown bold prevents an inferred edit');
 });
 
 test('non-bold OCR metadata survives a page containing normal and italic text', async () => {
@@ -675,7 +679,7 @@ test('text and font highlights keep independent ranges across tags and adjacent 
       parts: [{ start: 0, end: pdf.length, font: { italic: false, bold: false } }] });
     const connection = index.remember(0, index.raw.length, target, { start: 0, end: pdf.length });
     index.fontEdits = () => assert.fail('Highlighting must not build format replacement edits');
-    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [target], connections: [connection] }), true, true, item => provider.sourceHover(item, model), documentModel);
+    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [target], connections: [connection] }), documentModel, item => provider.sourceHover(item, model));
     for (const [className, expected] of [['mew-ocr-diff-text', text], ['mew-font-diff-text', fonts]]) {
       assert.deepEqual(Array.from(marks.filter(mark => mark.options.inlineClassName === className),
         mark => markup.slice(mark.range.startColumn - 1, mark.range.endColumn - 1)).sort(), expected.toSorted());
@@ -691,7 +695,7 @@ test('text and font highlights keep independent ranges across tags and adjacent 
     parts: [{ start: 0, end: 14, font: { italic: false, bold: false } }] });
   const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
   const items = reviewCandidates(index, { fonts: true, connections: [connection] });
-  const marks = sourceDecorations(index, items, true, true, undefined, documentModel);
+  const marks = sourceDecorations(index, items, documentModel);
   assert.ok(marks.some(mark => mark.options.description === 'PDF font difference'));
   assert.ok(marks.some(mark => mark.options.description === 'PDF OCR text difference'));
   const gap = index.source.indexOf(' gap ');
@@ -706,22 +710,22 @@ test('independent bold and italic detection limits highlights and applied styles
   const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
   const pairs = [connection], documentModel = new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
   for (const key of ['bold', 'italic']) {
-    const items = reviewCandidates(index, { items: [], fonts: [key], edits: true, connections: pairs });
+    const items = reviewCandidates(index, { items: [], fonts: [key], connections: pairs });
     assert.equal(items.length, 1);
     const result = new api.PdfConnections(locator, api.applyTextEdits(html, items[0].options[0].edits));
     assert.equal(result.formats[0][key], true);
     assert.equal(result.formats[0][key === 'bold' ? 'italic' : 'bold'], false, 'disabled style is never applied');
-    assert.equal(sourceDecorations(index, reviewCandidates(index, { fonts: [key], edits: false, text: false, targets: [], connections: pairs }), [key], false, undefined, documentModel).length, 1);
-    assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: pairs })[0].font[key === 'bold' ? 'italic' : 'bold'], true,
+    assert.equal(sourceDecorations(index, reviewCandidates(index, { fonts: [key], text: false, targets: [], connections: pairs }), documentModel).length, 1);
+    assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: pairs })[0].font[key === 'bold' ? 'italic' : 'bold'], true,
       'filtering preserves the cached PDF font');
   }
-  assert.equal(reviewCandidates(index, { items: [], fonts: [], edits: true, connections: pairs }).length, 0);
-  assert.equal(sourceDecorations(index, reviewCandidates(index, { fonts: [], edits: false, text: false, targets: [], connections: pairs }), [], false, undefined, documentModel).length, 0);
+  assert.equal(reviewCandidates(index, { items: [], fonts: [], connections: pairs }).length, 0);
+  assert.equal(sourceDecorations(index, reviewCandidates(index, { fonts: [], text: false, targets: [], connections: pairs }), documentModel).length, 0);
   const italic = new api.PdfConnections(locator, '<p><i>Word</i></p>');
   const same = italic.remember(0, italic.raw.length, target, { start: 0, end: target.raw.length });
-  assert.equal(reviewCandidates(italic, { items: [], fonts: ['italic'], edits: true, connections: [same] }).length, 0,
+  assert.equal(reviewCandidates(italic, { items: [], fonts: ['italic'], connections: [same] }).length, 0,
     'a bold-only fault disappears when bold detection is disabled');
-  const item = reviewCandidates(italic, { items: [], fonts: ['bold'], edits: true, connections: [same] })[0];
+  const item = reviewCandidates(italic, { items: [], fonts: ['bold'], connections: [same] })[0];
   const updated = new api.PdfConnections(locator, api.applyTextEdits(italic.source, item.options[0].edits));
   assert.equal(updated.formats[0].bold, true);
   assert.equal(updated.formats[0].italic, true, 'adding bold preserves existing italic markup');
@@ -734,7 +738,7 @@ test('format differences include missing, surplus and partially marked bold ital
     const heading = new api.PdfConnections(locator, `<h${level}>2<br>Engels an Marx<br>in London</h${level}>`);
     const target = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw: heading.raw, parts: [{ start: 0, end: heading.raw.length, font: { bold: false, italic: false } }] });
     const connection = heading.remember(0, heading.raw.length, target, { start: 0, end: target.raw.length });
-    assert.equal(reviewCandidates(heading, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] }).length, 0, 'a heading alone does not declare bold');
+    assert.equal(reviewCandidates(heading, { items: [], fonts: ['italic', 'bold'], connections: [connection] }).length, 0, 'a heading alone does not declare bold');
     for (const markup of ['<b>Title</b>', '<strong>Title</strong>', '<span style="font-weight:700">Title</span>']) {
       const explicit = new api.PdfConnections(locator, `<h${level}>${markup}</h${level}>`);
       assert.equal(explicit.formats[0].bold, true, 'explicit bold inside a heading is retained');
@@ -750,7 +754,7 @@ test('format differences include missing, surplus and partially marked bold ital
     start: index.raw.indexOf(text), end: index.raw.indexOf(text) + text.length, font: { italic, bold, name: 'fixture' }
   })) });
   const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
-  const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] });
+  const items = reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] });
   assert.deepEqual(Array.from(items, item => item.text), ['A', 'B', 'C', '𠀀']);
   assert.equal(items[0].htmlFont.bold, false, 'italic alone misses the bold half');
   assert.equal(items[1].htmlFont.italic, false, 'bold alone misses the italic half');
@@ -759,10 +763,10 @@ test('format differences include missing, surplus and partially marked bold ital
   const corrected = new api.PdfConnections(locator, revised);
   assert.equal(corrected.raw, index.raw, 'format replacement preserves all visible text and UTF-16 characters');
   const confirmed = corrected.remember(0, corrected.raw.length, target, { start: 0, end: target.raw.length });
-  assert.equal(reviewCandidates(corrected, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [confirmed] }).length, 0, 'missing, surplus and mixed bold/italic are corrected together');
+  assert.equal(reviewCandidates(corrected, { items: [], fonts: ['italic', 'bold'], connections: [confirmed] }).length, 0, 'missing, surplus and mixed bold/italic are corrected together');
   assert.ok(revised.includes('<strong>D</strong> <em>E</em>'), 'already correct formatting stays unchanged');
   const documentModel = new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
-  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: [connection] }), true, true, undefined, documentModel);
+  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: [connection] }), documentModel);
   assert.ok(marks.length >= 4);
   assert.ok(marks.every(mark => !html.slice(mark.range.startColumn - 1, mark.range.endColumn - 1).includes('<')), 'decorations exclude markup');
 });
@@ -923,8 +927,8 @@ test('review font loading uses metadata without reading scan pixels', async () =
   const view = { pdfPage: page, _textHighlighter: { textDivs: spans } };
   await new Promise(resolve => api.layerFonts(view, {}, resolve));
   const fontAt = api.layerFonts(view, {}, () => {});
-  assert.deepEqual(Array.from(fontAt.items.keys()), spans, 'selection reuses the font lookup span list');
-  assert.equal(fontAt(spans[2]).bold, null, 'selection uses PDF metadata without scan estimates');
+  assert.deepEqual(Array.from(fontAt.spans.values()), spans, 'selection reuses the font lookup span list');
+  assert.equal(fontAt.font(items[2]).bold, null, 'selection uses PDF metadata without scan estimates');
   assert.equal(fonts.get(items[2].fontName).bold, null);
   assert.equal(index.pages[0].parts[2].font.bold, null);
   assert.equal(scanReads, 0, 'review indexing and selection never access scan image data');
@@ -942,7 +946,7 @@ test('Tesseract placeholder fonts remain unknown and cannot produce surplus HTML
     const index = new api.PdfConnections(locator, html);
     const target = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw: index.raw, parts: [{ start: 0, end: index.raw.length, font: style }] });
     const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
-    assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: [connection] }).length, 0);
+    assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: [connection] }).length, 0);
   }
 });
 
@@ -1018,8 +1022,8 @@ test('background document mapping retains page font highlights alongside text di
   page.parts = [{ start: 0, end: page.raw.length, font: { italic: false, bold: false } }];
   index.remember(0, text.length, page, { start: 0, end: page.raw.length });
   const documentModel = new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
-  const marks = targets => sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: targets.flatMap(target =>
-    index.targetConnections(target)) }), true, true, undefined, documentModel);
+  const marks = targets => sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: targets.flatMap(target =>
+    index.targetConnections(target)) }), documentModel);
   assert.equal(marks([page]).filter(mark => mark.options.description === 'PDF font difference').length, 2);
   const full = await locator.indexDocument(pdf);
   for (let refresh = 0; refresh < 2; refresh++) {
@@ -1054,7 +1058,8 @@ test('locator cancels obsolete extraction and keeps document caches per reader',
   assert.equal(locator.getDocumentIndex(pdf), undefined, 'another reader cannot populate this cache');
 });
 
-test('source/PDF pairs reuse one snapshot and rebuild all mappings after edits', () => {
+// Decision 77: markup-only edits keep the visible text alignment.
+test('source/PDF pairs reuse text mappings across markup-only edits', () => {
   const api = engine();
   const firstPdf = {}, secondPdf = {};
   let pdf = firstPdf, source = '<p>First independent passage with enough unchanged words for mapping.</p>', version = 1;
@@ -1065,7 +1070,7 @@ test('source/PDF pairs reuse one snapshot and rebuild all mappings after edits',
   assert.ok(before instanceof api.PdfConnections);
   assert.equal(before.source, source);
   before?.connect([target], pdf);
-  assert.ok(before.targetConnections(target, false).length);
+  assert.ok(before.targetConnections(target).length);
   assert.equal(locator.editorSourceIndex(documentModel), before);
   pdf = secondPdf;
   assert.notEqual(locator.editorSourceIndex(documentModel), before, 'PDF switches have independent owners');
@@ -1074,10 +1079,11 @@ test('source/PDF pairs reuse one snapshot and rebuild all mappings after edits',
   source = source.replace('<p>', '<p><b>').replace('</p>', '</b></p>'); version++; documentModel.update(documentModel.content);
   const after = locator.editorSourceIndex(documentModel);
   assert.notEqual(after, before);
-  assert.equal(after.connections.get(target)?.ranges, undefined, 'markup edits invalidate mappings too');
+  assert.equal(after.targetConnections(target), before.targetConnections(target));
   after?.connect([target], pdf);
-  assert.ok(after.targetConnections(target, false).length);
+  assert.ok(after.targetConnections(target).length);
   assert.equal(after.formats[0].bold, true);
+  assert.equal(before.formats[0].bold, false);
   assert.equal(locator.editorSourceIndex(documentModel), after, 'all consumers share the rebuilt snapshot');
 });
 
@@ -1127,7 +1133,7 @@ test('MEW_BRIEF/23/ME23-316 prepares reusable mappings across five actual OCR pa
   const touchedPages = new Set();
   let changed = 0, probes = 0;
   for (const item of connections) {
-    const ranges = source.compare(item).parts;
+    const ranges = item.parts;
     for (const [position, span] of ranges.entries()) {
       if (span.html.length && span.pdf.length) {
         const start = item.start + span.start + (span.changed ? 0 : Math.floor(span.html.length / 2));
@@ -1162,7 +1168,7 @@ test('ME04-608 wrapped prose stays aligned across blank-line anchors', () => {
     const index = locator.editorSourceIndex(new FixtureDocument({ model: { getValue: () => html, getVersionId: () => 1 } }));
     const target = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw: pdf });
     index.remember(0, index.raw.length, target, { start: 0, end: pdf.length });
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     assert.deepEqual(Array.from(items, item => [item.comparison.html, item.comparison.pdf]),
       [['é', 'e'], ['b', 'h'], ['.', "'"], ['é', 'e']]);
     assert.equal(api.applyTextEdits(html, items.flatMap(item => item.options[0].edits)),
@@ -1183,10 +1189,27 @@ test('bounded local anchor checks reject impossible lengths and count Unicode co
   assert.equal(unbounded.parts.map(part => part.pdf).join(''), 'abc');
 });
 
+// Decisions 7–10: punctuation has its own token and distinct numbers are changes.
+test('word alignment isolates numbers and punctuation before character refinement', () => {
+  const diff = pdfApi.diffIndex.words('Marx, 123 und Brot', 'Marz. 124 und Bier');
+  assert.equal(diff.distance, 8);
+  assert.deepEqual(Array.from(diff.parts, p => [p.html, p.pdf, p.changed]), [
+    ['Marx, 123 ', 'Marz. 124 ', true], ['und ', 'und ', false], ['Brot', 'Bier', true]
+  ]);
+  assert.deepEqual(Array.from(diff.refine().parts.filter(p => p.changed), p => [p.html, p.pdf]), [
+    ['x,', 'z.'], ['3', '4'], ['rot', 'ier']
+  ]);
+  const signs = pdfApi.diffIndex.words('Marx, 123', 'Marx. 124');
+  assert.equal(signs.parts[0].html, 'Marx');
+  assert.equal(signs.parts[0].changed, false);
+  const reference = pdfApi.diffIndex.words('Mantua1271', 'Mantua1281');
+  assert.deepEqual(Array.from(reference.parts, part => [part.html, part.pdf]),
+    [['Mantua', 'Mantua'], ['1271', '1281']]);
+});
+
 test('local wavefront preserves bounded distances and traceback at short sequence edges', () => {
-  const window = {};
-  vm.runInNewContext(engineSource + '\nwindow.localDiff = localTextDiff;', { window });
-  const values = ['', 'a', 'b', '𠀀', 'aa', 'ab', 'ba', 'a𠀀', '𠀀b'];
+  const { localTextDiff } = engine();
+  const values = ['', 'a', 'b', '𠀀', 'aa', 'ab', 'ba', 'a𠀀', '𠀀b', 'abbaab', 'baaba', '𠀀aaaaaab'];
   for (const left of values) for (const right of values) for (const substitutions of [false, true]) {
     const a = [...left], b = [...right];
     let row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -1196,9 +1219,10 @@ test('local wavefront preserves bounded distances and traceback at short sequenc
         row[j] + (a[i] === b[j] ? 0 : substitutions ? 1 : 2)));
       row = next;
     }
-    for (const limit of [0, 1, 2, Infinity]) for (const details of [false, true]) {
-      const diff = window.localDiff(a, b, details, limit, undefined, substitutions);
-      assert.equal(diff.distance, Math.min(row[b.length], Math.min(limit, Math.max(a.length, b.length)) + 1));
+    for (const limit of [0, 1, 2, 5, 6, Infinity]) for (const details of [false, true]) {
+      const diff = localTextDiff(a, b, details, limit, substitutions);
+      // A token replacement needs both a deletion and an insertion when substitutions are off.
+      assert.equal(diff.distance, Math.min(row[b.length], limit + 1));
       if (!details) continue;
       assert.equal(diff.parts.map(part => part.html).join(''), left);
       assert.equal(diff.parts.map(part => part.pdf).join(''), right);
@@ -1240,7 +1264,7 @@ test('native decorations split changes around tags, map entities, and mark missi
   const connection = index.remember(0, raw.length, target, 0, target.raw.length);
   const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
   const hover = item => provider.sourceHover(item, model);
-  const decorations = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [target], connections: [connection] }), true, true, hover, documentModel);
+  const decorations = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [target], connections: [connection] }), documentModel, hover);
   const ordered = decorations.toSorted((a, b) => a.range.startColumn - b.range.startColumn);
   const ranges = ordered.map(({ range }) => markup.slice(range.startColumn - 1, range.endColumn - 1));
   assert.deepEqual([...ranges], ['X', '&amp;', '']);
@@ -1249,13 +1273,11 @@ test('native decorations split changes around tags, map entities, and mark missi
   assert.equal(ordered.at(-1).options.before?.inlineClassName, 'mew-ocr-diff-insert');
   assert.equal(ordered.at(-1).range.startColumn, 21, 'trailing insertion is anchored before the closing tag');
   assert.match(ordered.at(-1).options.hoverMessage.value, /PDF:.*\+/);
-  const saved = connection.editorDiff;
-  assert.equal(index.compare(connection), saved, 'direct index comparisons reuse the editor diff');
-  sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: [connection] }), true, true, undefined, documentModel);
-  assert.equal(connection.editorDiff, saved);
+  const saved = connection.parts;
+  sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: [connection] }), documentModel);
+  assert.equal(connection.parts, saved);
   assert.equal(api.textDiff('a', 'b', true).parts[0].changed, true);
-  assert.deepEqual([...sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [target], connections: [{ ...connection, editorDiff: null }] }), true, true, hover, documentModel)], [...decorations]);
-  assert.deepEqual([...sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [target], connections: [connection] }), true, true, hover, documentModel)], [...decorations]);
+  assert.deepEqual([...sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [target], connections: [connection] }), documentModel, hover)], [...decorations]);
 });
 
 test('ME04-004 quote markers exclude matching paragraphs, PDF wrapping and the footnote', async () => {
@@ -1270,7 +1292,7 @@ test('ME04-004 quote markers exclude matching paragraphs, PDF wrapping and the f
   const index = locator.editorSourceIndex(documentModel);
   index.connect(target);
   const connections = index.targetConnections(target);
-  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: connections }), true, true, undefined, documentModel);
+  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: connections }), documentModel);
   const quote = fixture.html.indexOf('entwickeln.') + 'entwickeln.'.length;
   const mark = marks.find(({ range }) => range.startColumn - 1 <= quote && range.endColumn - 1 > quote);
   assert.equal(mark, undefined, 'normalized quote shapes are not reported as text differences');
@@ -1321,13 +1343,13 @@ test('ME07-073 and ME07-074 alignment excludes neighboring pages and preserves t
     const html = lf ? fixture.html.replace(/\r\n/g, '\n') : fixture.html;
     const index = new api.PdfConnections(locator, html), pages = fixture.pages.map(raw => new api.PdfConnections(locator, raw));
     index.connect(pages, pdf);
-    const before = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: pages }).map(item => item.comparison);
+    const before = reviewCandidates(index, { fonts: false, text: true, targets: pages }).map(item => item.comparison);
     const full = await locator.indexDocument(pdf);
     index.connect(pages, pdf);
-    const after = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [...pages, full] }).map(item => item.comparison);
+    const after = reviewCandidates(index, { fonts: false, text: true, targets: [...pages, full] }).map(item => item.comparison);
     assert.deepEqual(after, before, 'background alignment must not add neighboring text or delete final punctuation');
     const page = full.pages[fixture.number - 72];
-    for (const connection of index.targetConnections(full, false) || []) {
+    for (const connection of index.targetConnections(full) || []) {
       assert.equal(full.raw.slice(connection.targetStart, Math.max(connection.targetStart, page.start)).trim(), '',
         'previous page content stays outside the mapping');
       assert.equal(full.raw.slice(Math.min(connection.targetEnd, page.end), connection.targetEnd).trim(), '',
@@ -1352,7 +1374,7 @@ test('ME07-066 missing page-end text maps before whole-document indexing', async
     const pdf = {};
     index.connect([target], pdf);
     assert.equal(locator.getDocumentIndex(pdf), undefined, 'only the visible page is available');
-    const item = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).find(item => item.comparison.pdf.includes('Delegierten'));
+    const item = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).find(item => item.comparison.pdf.includes('Delegierten'));
     assert.ok(item, 'the missing word is highlighted without waiting for the full PDF');
     assert.equal(item.sourceStart, item.sourceEnd, 'HTML has an insertion point, not selectable text');
     assert.equal(item.comparison.html, '');
@@ -1377,11 +1399,11 @@ test('ME04-117 adjacent-page quotations cannot override a complete page mapping'
   index.connect([pages[1]], {});
   const connections = pages.flatMap(page => index.targetConnections(page));
   const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: connections }), true, true, undefined, documentModel);
+  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: connections }), documentModel);
   const at = fixture.html.indexOf('Gesellschaft nur') + 8;
   assert.ok(!marks.some(({ range }) => range.startColumn - 1 <= at && range.endColumn - 1 > at),
     'the uppercase H in the next page quotation is not a difference in this page');
-  assert.ok(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: pages }).some(item => /ooo/.test(item.comparison?.pdf)), 'actual OCR differences remain reviewable');
+  assert.ok(reviewCandidates(index, { fonts: false, text: true, targets: pages }).some(item => /ooo/.test(item.comparison?.pdf)), 'actual OCR differences remain reviewable');
 });
 
 test('ME17-463/464 discard prepared font mappings to a shorter adjacent-page quotation', () => {
@@ -1396,13 +1418,13 @@ test('ME17-463/464 discard prepared font mappings to a shorter adjacent-page quo
     own.parts = index.formats.map((font, start) => ({ start, end: start + 1,
       font: { italic: font.italic, bold: font.bold } }));
     index.connect([adjacent], pdf);
-    assert.ok(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: index.targetConnections(adjacent) }).length,
+    assert.ok(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: index.targetConnections(adjacent) }).length,
       'the repeated quotation initially maps to the adjacent page with different formatting');
     index.remember(0, index.raw.length, own, { start: 0, end: own.raw.length });
     index.connect([adjacent, own], pdf);
-    assert.deepEqual(index.targetConnections(adjacent), index.targetConnections(adjacent, false),
-      'superseded quotations must also leave the prepared highlight snapshot');
-    assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], edits: true, connections: index.pairs }).length, 0);
+    assert.deepEqual(index.targetConnections(adjacent), index.pairs.filter(pair => pair.target === adjacent),
+      'the selection and review queues use identical page mappings');
+    assert.equal(reviewCandidates(index, { items: [], fonts: ['italic', 'bold'], connections: index.pairs }).length, 0);
   }
 });
 
@@ -1416,7 +1438,7 @@ test('ME04-037 keeps the matching heading out of deletion/reinsertion markers', 
     const connections = index.targetConnections(target);
     assert.ok(connections.length);
     const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: connections }), true, true, undefined, documentModel);
+    const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: connections }), documentModel);
     const start = html.indexOf('[Erklärung', html.indexOf('<h1>'));
     const end = start + '[Erklärung gegen Karl Grün'.length;
     assert.ok(marks.length, 'actual OCR differences still receive markers');
@@ -1427,8 +1449,8 @@ test('ME04-037 keeps the matching heading out of deletion/reinsertion markers', 
         'the closing heading tag must not be highlighted');
     }
     const connection = connections[0];
-    assert.equal(connection.editorDiff.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
-    assert.equal(connection.editorDiff.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
+    assert.equal(connection.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
+    assert.equal(connection.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
     const at = index.raw.indexOf('Erklärung');
     const hit = index.range(target, at, at + 'Erklärung'.length, false, connection, true);
     assert.equal(target.raw.slice(hit.start, hit.end), 'Erklärung', 'click mapping shares the refined alignment');
@@ -1442,12 +1464,12 @@ test('ME32-169 word-ending noise maps past an overlapping connection ending at i
   const at = index.raw.indexOf('gewähren.') + 'gewähren.'.length, end = target.raw.indexOf(',  , <');
   index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
   index.remember(0, at, target, { start: 0, end });
-  const item = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).find(item => item.sourceStart === at);
+  const item = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).find(item => item.sourceStart === at);
   assert.ok(item && item.sourceEnd === at, 'the extra OCR noise has an HTML insertion marker');
   const hit = index.range(target, at, at, false, undefined, true);
   assert.ok(hit, 'the insertion uses the overlapping connection that contains its diff');
   assert.equal(target.raw.slice(hit.start, hit.end), ',  , <');
-  assert.equal(index.range(target, at, at, false, index.targetConnections(target, false)[0], true), null,
+  assert.equal(index.range(target, at, at, false, index.targetConnections(target)[0], true), null,
     'an explicitly supplied connection still limits lookup to its own diff');
 });
 
@@ -1460,10 +1482,10 @@ test('ME07-261 missing prefixes use a caret before the term and retain their cli
     const index = new api.PdfConnections(locator, html), target = new api.PdfConnections(locator, { raw: pdf });
     index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
     const connections = index.targetConnections(target);
-    const [mark, ...extra] = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: connections }), true, true, undefined, documentModel);
+    const [mark, ...extra] = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: connections }), documentModel);
     assert.equal(extra.length, 0);
     assert.ok(mark, 'whitespace-only HTML changes must still mark missing PDF letters');
-    const [item] = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const [item] = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     assert.equal(mark.range.startColumn, html.indexOf('schließt') + 1);
     assert.equal(html.slice(mark.range.startColumn - 1, mark.range.endColumn - 1), '');
     assert.equal(mark.options.before?.inlineClassName, 'mew-ocr-diff-insert');
@@ -1493,7 +1515,7 @@ test('space markers cover only changed spaces while prefixes use carets without 
   ]) {
     const markup = '<p>' + html + '</p>', index = new api.PdfConnections(locator, markup), target = new api.PdfConnections(locator, { raw: pdf });
     index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
-    const [mark] = sourceDecorations(index, reviewCandidates(index, { targets: [target] }), true, true, undefined, new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }));
+    const [mark] = sourceDecorations(index, reviewCandidates(index, { targets: [target] }), new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }));
     const insertion = pdf === 'SoX wenig' ? markup.indexOf(' wenig') : markup.indexOf('wenig');
     assert.equal(mark.range.startColumn - 1, space === null ? insertion : index.starts[space]);
     assert.equal(mark.range.endColumn - 1, space === null ? insertion : index.ends[space]);
@@ -1502,7 +1524,7 @@ test('space markers cover only changed spaces while prefixes use carets without 
       end: api.lowerBound(index.starts, mark.range.endColumn - 1) };
     const hit = index.range(target, from.start, from.end, false, undefined, true);
     assert.ok(hit?.approximate, 'the highlighted space still reaches the actual difference');
-    const [item] = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const [item] = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     assert.equal(api.applyTextEdits(markup, item.options[0].edits), '<p>' + pdf + '</p>');
   }
 });
@@ -1514,14 +1536,14 @@ test('ME07-316 missing heading text marks the insertion before the closing tag a
   const index = new api.PdfConnections(locator, fixture.html), target = new api.PdfConnections(locator, { raw: fixture.layerRaw, parts: [] });
   index.connect([target], {});
   const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target) }), true, true, undefined, documentModel);
+  const marks = sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: index.targetConnections(target) }), documentModel);
   const marker = marks.find(mark => mark.options.before?.inlineClassName === 'mew-ocr-diff-insert');
   const offset = marker.range.startColumn - 1;
   assert.equal(offset, fixture.html.indexOf('</h1>'));
   const at = api.lowerBound(index.ends, offset + 1);
   const hit = index.range(target, at, at, false, undefined, true);
   assert.equal(target.raw.slice(hit.start, hit.end).trimEnd(), '12763');
-  const item = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).find(item => item.comparison.pdf === '12763');
+  const item = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).find(item => item.comparison.pdf === '12763');
   assert.equal(item.options[0].edits[0].start, offset);
   assert.equal(api.applyTextEdits(fixture.html, item.options[0].edits), fixture.html.replace('</h1>', '12763</h1>'));
 });
@@ -1535,7 +1557,7 @@ test('source decorations ignore whitespace and hyphens while preserving subseque
       ends: Array.from({ length: raw.length }, (_, i) => i + 1) });
     const target = new api.PdfConnections(index, { raw: pdf });
     const connection = index.remember(0, raw.length, target, 0, pdf.length);
-    return sourceDecorations(index, reviewCandidates(index, { edits: false, connections: [connection] }), true, true, undefined, documentModel);
+    return sourceDecorations(index, reviewCandidates(index, { connections: [connection] }), documentModel);
   };
   for (const [html, pdf] of [
     ['word word', 'wordword'], ['wordword', 'word word'],
@@ -1564,13 +1586,22 @@ test('source decorations ignore whitespace and hyphens while preserving subseque
   }
 });
 
+// Decision 48. Combining marks belong to the preceding glyph, including on the reverse path.
+test('NFC maps an accent change to its complete raw glyph on each side', () => {
+  const api = engine(), locator = new api.PdfLocator();
+  const source = new api.PdfConnections(locator, 'cafe'), target = new api.PdfConnections(locator, { raw: 'cafe\u0301', sourcePages: [1] });
+  const [item] = source.getDifferences([target]).items;
+  assert.deepEqual([item.sourceStart, item.sourceEnd, item.comparison.html, item.comparison.pdf], [3, 4, 'e', 'e\u0301']);
+  const back = source.range(target, 3, 5, true);
+  assert.deepEqual([back.start, back.end], [3, 4]);
+});
+
 test('selection boundaries include meaningful missing text regardless of character type', () => {
   const api = engine();
   for (const [html, pdf, start, end, expected, at, missing] of [
     ['work', 'works', 0, 4, 'works', 4, 's'],
     ['word', 'sword', 0, 4, 'sword', 0, 's'],
     ['кот', 'коты', 0, 3, 'коты', 3, 'ы'],
-    ['cafe', 'cafe\u0301', 0, 4, 'cafe\u0301', 4, '\u0301'],
     ['hello world', 'hello, world', 0, 5, 'hello,', 5, ','],
     ['hello world', 'hello new world', 6, 11, 'new world', 6, 'new '],
     ['中文', '中文字', 0, 2, '中文字', 2, '字'],
@@ -1677,7 +1708,7 @@ test('PDF replacement batches identical patterns and retains different text or f
         version++; documentModel.update(documentModel.content); return true;
       } };
     let highlighted;
-    locator.cacheReview({ index, items });
+    index.reviewCandidates({ items });
     reviewProvider(api, providers, { locator, showReviewPointer(targetEditor, matches) {
       assert.equal(targetEditor, editor); highlighted = matches;
     } });
@@ -1703,14 +1734,15 @@ test('local textDiff serves review candidates and popup comparisons', () => {
   const index = locator.editorSourceIndex(new FixtureDocument({ model: { getValue: () => source, getVersionId: () => 1 } }));
   const target = new pdfApi.PdfConnections(new pdfApi.PdfLocator(), { raw: index.raw.replace('wrong', 'right') });
   index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
-  const localItems = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const localItems = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   assert.ok(localItems.length);
   const item = { options: [{ id: 'pdf', edits: [] }], comparison: { html: index.raw, pdf: target.raw } };
   const provider = providers.get('pdf-ocr');
   const localRows = provider.content({ context: {}, items: [item], choices: new Map() }, item).comparison;
   assert.ok(localRows.every(row => row.parts.some(part => part.changed)));
-  for (const connection of index.targetConnections(target, false)) delete connection.editorDiff;
-  const refreshedItems = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const [pair] = index.targetConnections(target), path = pair.parts;
+  const refreshedItems = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
+  assert.equal(pair.parts, path);
   for (const items of [localItems, refreshedItems])
     assert.equal(api.applyTextEdits(source, items.flatMap(item => item.options[0].edits)), source.replace('wrong', 'right'));
   const refreshedRows = provider.content({ context: {}, items: [item], choices: new Map() }, item).comparison;
@@ -1741,12 +1773,12 @@ test('text replacement refreshes font differences for the existing second format
     const target = new api.PdfConnections(locator, { raw: pdf,
       parts: [{ start: 0, end: pdf.length, font: { italic, bold } }] });
     index.remember(0, index.raw.length, target, 0, pdf.length);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     const result = api.applyTextEdits(source, items.flatMap(item => item.options[0].edits));
     const refreshed = new api.PdfConnections(locator, result);
     assert.equal(refreshed.raw, pdf, 'first replacement restores the text');
     refreshed.remember(0, pdf.length, target, 0, pdf.length);
-    const formats = reviewCandidates(refreshed, { fonts: true, edits: true, text: false, targets: [target] });
+    const formats = reviewCandidates(refreshed, { fonts: true, text: false, targets: [target] });
     const final = new api.PdfConnections(locator, api.applyTextEdits(result, formats.flatMap(item => item.options[0].edits)));
     assert.equal(final.raw, pdf, 'format replacement retains the restored text');
     for (const key of ['italic', 'bold']) if (typeof ({ italic, bold })[key] === 'boolean')

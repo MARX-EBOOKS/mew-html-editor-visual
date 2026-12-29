@@ -52,7 +52,7 @@ function fixture(setTimeout = () => {}) {
     },
     window: {
       activeTextEditor: editor,
-      onDidChangeActiveTextEditor: () => disposable,
+      onDidChangeActiveTextEditor(callback) { listeners.active = callback; return disposable; },
       onDidChangeTextEditorSelection(callback) { listeners.selection = callback; return disposable; },
       async showTextDocument(doc, options) {
         assert.equal(doc, document);
@@ -68,7 +68,7 @@ function fixture(setTimeout = () => {}) {
   reader.pdfSource = source;
   module.exports.register(reader);
   module.exports.attach(reader, panel, source);
-  return { reader, panel, source, editor, vscode, calls, messages, hoverProvider,
+  return { reader, panel, source, editor, vscode, calls, messages, hoverProvider, active: listeners.active, openPdf: () => module.exports.openPdf(reader),
     receive: message => listeners.message(message),
     hover: focus => listeners.message({ type: 'reviewHover', uri: 'source.html', version: 1, range: {}, hover: ['PDF:'], focus }),
     pdf: save => commands.get('mewReader:mew.pdf-difference')({ model: 'source.html', version: 1, save }),
@@ -205,4 +205,33 @@ test('native hover keeps trusted review links and rejects stale document version
   assert.equal(f.calls.length, 0, 'publishing decorations does not open a popup or steal focus');
   f.editor.document.version++;
   assert.equal(f.hoverProvider.provideHover(f.editor.document, {}), undefined);
+});
+
+test('return click restores HTML selection once and View PDF uses its range', async () => {
+  const f = fixture();
+  f.reader.current = { uri: 'source.html', volume: { pdfUri: 'book.pdf' } };
+  f.reader.panelPdfUri = 'book.pdf';
+  f.panel.visible = true;
+  f.panel.active = false;
+  const caret = f.editor.selection;
+  const selected = { isEmpty: false, start: { line: 2, character: 3 }, end: { line: 3, character: 4 } };
+  f.editor.selection = selected;
+  f.editor.selections = [selected];
+  f.selection(2);
+  await f.openPdf();
+  assert.equal(f.calls.at(-1)[0], 'mewReader:mew.pdf-difference');
+  assert.deepEqual(Object.values(f.calls.at(-1)[1].range), [3, 4, 4, 5]);
+  f.active(undefined);
+  f.active(f.editor);
+  f.editor.selection = caret;
+  f.editor.selections = [caret];
+  f.selection(1);
+  assert.equal(f.editor.selections[0], selected);
+  assert.equal(f.messages.length, 0);
+  f.editor.selections = [caret];
+  f.selection(1);
+  assert.equal(f.editor.selections[0], caret);
+  assert.equal(f.messages.at(-1).type, 'reviewClose');
+  f.reader.open = () => 'open';
+  assert.equal(f.openPdf(), 'open');
 });

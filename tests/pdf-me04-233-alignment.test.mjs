@@ -22,14 +22,15 @@ test('ME04-233 keeps dash-separated footnotes aligned across both PDF pages', as
   index.connect();
   locator.documents.set(pdf, new Map([[`pages:${numbers.join(',')}`, target]]));
 
-  const { items } = locator.cacheReview({ index, items: index.getDifferences().items });
+  const { items } = index.reviewCandidates(index.getDifferences());
   const notes = ['des Haders müde', 'kleine Vergnügen (die mit Nebenausgaben verbunden sind)', 'ganz einfach',
     'Eigentum ist Diebstahl', 'Großkordon (Ordensband)'];
+  // Decision 30: the second OCR label includes its separator in the character path.
   const tail = items.filter(item => item.sourceStart >= index.raw.indexOf(notes[0]) - 2);
   assert.deepEqual(Array.from(tail, item => [item.comparison.html, item.comparison.pdf, !!item.missing]),
-    [['4', '1', false], ['5', '2', false]]);
+    [['4', '1', false], ['5', '- 2', false]]);
   assert.deepEqual(Array.from(tail, item => Array.from(item.options[0].edits, edit => [edit.expected, edit.text])),
-    [[['4', '1']], [['5', '2']]]);
+    [[['4', '1']], [['5', '- 2']]]);
 
   for (const [i, note] of notes.entries()) {
     const start = index.raw.indexOf(note), end = start + note.length;

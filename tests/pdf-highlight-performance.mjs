@@ -31,7 +31,6 @@ try {
       require.config({ paths: { vs: '/monaco/min/vs' } }); require(['vs/editor/editor.main'], resolve);
     }));
     await page.addScriptTag({ content: source + '\n' + highlightSource });
-    await page.evaluate(() => PdfSelectionDiff.ready);
     const rows = await page.evaluate(async ({ fixtures, cold }) => {
       const opened = performance.now();
       const rows = [], editor = monaco.editor.create(document.getElementById('editor'), {
@@ -58,9 +57,9 @@ try {
           const start = cold && !round ? opened : performance.now(), index = new window.PdfSelectionDiff.PdfConnections(locator, f.html);
           const shared = index.getDifferences(targets);
           const prepared = performance.now();
-          candidates = locator.cacheReview({ index, shared }).items;
+          candidates = index.reviewCandidates(shared).items;
           highlights.updateSource(editor, [index], () =>
-            marks = PdfReviewProvider.sourceDecorations(index, candidates, false, true, undefined, editor.document));
+            marks = PdfReviewProvider.sourceDecorations(index, candidates, editor.document));
           editor.render(true);
           const end = performance.now();
           times.push(end-start); renderTimes.push(end-prepared);

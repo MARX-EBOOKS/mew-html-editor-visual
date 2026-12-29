@@ -10,7 +10,7 @@ try {
     const errors = [];
     context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
     await context.route('**/api/reader/settings', route => route.fulfill({ json: {
-      scale: '0.75', diffHighlight: false, sourceDiffHighlight: true, selectionHighlight: !split,
+      scale: '0.75', diffHighlight: false, sourceDiffHighlight: true, selectionHighlight: true,
       italicDetection: true, boldDetection: false
     } }));
     const reader = await context.newPage();
@@ -22,12 +22,8 @@ try {
       source = await popup;
     }
     await source.waitForFunction(() => document.querySelector('.mew-ocr-diff-text'), null, { timeout: 60000 });
-    await reader.evaluate(() => {
-      window.linkEvents = [];
-      addEventListener('pdf-selection-difference', event => { if (event.detail.candidateId) linkEvents.push(event.detail); });
-    });
     for (const kind of ['text', 'font']) {
-      await reader.evaluate(() => { ReplacementReview.close(); linkEvents.length = 0; });
+      await reader.evaluate(() => { ReplacementReview.close(); });
       await source.bringToFront();
       await source.mouse.move(0, 0);
       await source.keyboard.press('Escape');
@@ -35,7 +31,7 @@ try {
         const editor = window.readerMonaco?.editor || mewWorkbench.editor, model = editor.getModel();
         window.sourceBeforeLink = model.getValue();
         const mark = model.getAllDecorations().find(mark => kind === 'text'
-          ? mark.options.hoverMessage?.value.includes('erste Erw') : mark.options.inlineClassName === 'mew-font-diff-text'
+          ? mark.options.inlineClassName === 'mew-ocr-diff-text' && model.getValueInRange(mark.range).trim() : mark.options.inlineClassName === 'mew-font-diff-text'
             && model.getValueInRange(mark.range).trim().length > 2);
         if (!mark) throw Error(`ME32-259 fixture must include the ${kind} difference`);
         window.linkRange = mark.range;
@@ -53,17 +49,16 @@ try {
       await source.mouse.move(box.x, box.y);
       const link = source.locator(`.monaco-hover a[data-href="${href}"]`).first();
       await link.click({ timeout: 5000 });
-      await reader.waitForFunction(kind => linkEvents.at(-1)?.kind === kind
-        && ReplacementReview.isOpenFor('pdf-ocr', PdfSelection.editor)
+      await reader.waitForFunction(() => ReplacementReview.isOpenFor('pdf-ocr', PdfSelection.editor)
         && document.querySelector('.replacement-review:not([hidden])[data-side="pdf"]')
         && document.querySelector('.mew-pdf-selection-highlight>div'), kind);
-      if (kind === 'text') assert.match(await reader.locator('.replacement-review [data-comparison]').textContent(), /erste Erw/);
+      if (kind === 'text') assert.match(await reader.locator('.replacement-review [data-status]').textContent(), /文字不一致/);
       else assert.match(await reader.locator('.replacement-review [data-status]').textContent(), /斜体不一致/);
       assert.equal(await source.evaluate(() => (window.readerMonaco?.editor || mewWorkbench.editor).getValue() === sourceBeforeLink), true);
-      assert.equal(await reader.evaluate(() => linkEvents[0].side), 'pdf');
+      assert.equal(await reader.locator('.replacement-review [data-comparison]>div').first().textContent(), 'HTML: ' + await source.evaluate(() => (window.readerMonaco?.editor || mewWorkbench.editor).getModel().getValueInRange(linkRange)));
       if (split) assert.equal(await reader.evaluate(() => document.hasFocus()), true, 'the PDF window gains focus');
       assert.deepEqual(errors, []);
-      console.log(`PASS ME32-259 ${kind} native hover PDF link (${split ? 'split, selection sync disabled' : 'combined'}): exact candidate, PDF popup and highlights`);
+      console.log(`PASS ME32-259 ${kind} native hover PDF link (${split ? 'split' : 'combined'}): exact candidate, PDF popup and highlights`);
     }
     await context.close();
   }

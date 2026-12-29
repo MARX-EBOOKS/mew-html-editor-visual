@@ -32,7 +32,7 @@
       },
       {
         "command": "mewReader.openPdf",
-        "title": "MEW Reader: Open Synchronized PDF",
+        "title": "%mewReader.openPdf%",
         "icon": "$(preview)"
       },
       {
@@ -429,6 +429,11 @@
         }
       ],
       "editor/context": [
+        {
+          "command": "mewReader.openPdf",
+          "when": "editorLangId == html",
+          "group": "navigation@1"
+        },
         {
           "command": "mewReader.toggle.pdf-selection-sync",
           "when": "editorLangId == html",

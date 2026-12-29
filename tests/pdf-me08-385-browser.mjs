@@ -21,7 +21,7 @@ try {
     return target && locator.editorSourceIndex(editor.document).connections.get(target)?.prepared;
   });
   const result = await page.evaluate(() => {
-    PdfReviewProvider.setFontEnabled(false);
+    PdfSelection.setDetection('italic', false); PdfSelection.setDetection('bold', false);
     const editor = readerMonaco.editor, locator = PdfSelection.locator;
     const index = locator.editorSourceIndex(editor.document), targets = locator.environment.getTargets();
     index.connect(targets);
@@ -29,7 +29,7 @@ try {
       .map(({ range, options: o }) => { const r = editor.getModel().validateRange(range);
         return [r.startLineNumber, r.startColumn, r.endLineNumber, r.endColumn, o.inlineClassName, o.before?.inlineClassName]; }).sort());
     window.htmlMarks = () => markState(editor.getModel().getAllDecorations());
-    window.expectedMarks = () => markState(window.PdfReviewProvider.sourceDecorations(index, window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: PdfReviewProvider.locator.fontStyles, edits: false, text: true, targets: locator.environment.getTargets(), connections: index.targetConnections(locator.environment.getTargets()) }).items, PdfReviewProvider.locator.fontStyles, true, undefined, editor.document));
+    window.expectedMarks = () => markState(window.PdfReviewProvider.sourceDecorations(index, locator.completeReview().items, editor.document));
     window.paragraphNotice = null;
     addEventListener('pdf-selection-difference', event => {
       window.paragraphNotice = event.detail.notices?.find(n => n.source && n.target?.end > n.target?.start);

@@ -14,7 +14,7 @@ test('Monaco highlights locatable differences and missing additions as text', ()
   const target = new api.PdfConnections(locator, { raw: 'A wrong reading here.', parts: [] });
   source.remember(0, source.raw.length, target, { start: 0, end: target.raw.length });
   const documentModel = new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
-  const marks = sourceDecorations(source, reviewCandidates(source, { fonts: false, edits: false, text: true, targets: [], connections: source.targetConnections(target, false) }), false, true, undefined, documentModel);
+  const marks = sourceDecorations(source, reviewCandidates(source, { fonts: false, text: true, targets: [], connections: source.targetConnections(target) }), documentModel);
   assert.ok(marks.length);
   for (const mark of marks) {
     assert.equal(mark.options.inlineClassName, 'mew-ocr-diff-text');
@@ -22,11 +22,11 @@ test('Monaco highlights locatable differences and missing additions as text', ()
     assert.ok(mark.range.endColumn > mark.range.startColumn);
   }
   const absent = new api.PdfConnections(locator, { raw: '', sourcePages: [1] });
-  const missing = sourceDecorations(source, reviewCandidates(source, { fonts: false, edits: false, text: true, targets: [absent], connections: [] }), false, true, undefined, documentModel);
+  const missing = sourceDecorations(source, reviewCandidates(source, { fonts: false, text: true, targets: [absent], connections: [] }), documentModel);
   assert.equal(missing.length, 0, 'unprepared OCR cannot establish missing text');
   const partial = new api.PdfConnections(locator, { raw: 'A wrong', sourcePages: [1] });
   source.remember(0, source.raw.indexOf(' passage'), partial, { start: 0, end: partial.raw.length });
-  const mixed = sourceDecorations(source, reviewCandidates(source, { fonts: false, edits: false, text: true, targets: [], connections: source.targetConnections(partial, false) }), false, true, undefined, documentModel);
+  const mixed = sourceDecorations(source, reviewCandidates(source, { fonts: false, text: true, targets: [], connections: source.targetConnections(partial) }), documentModel);
   assert.ok(mixed.some(mark => mark.options.inlineClassName === 'mew-ocr-diff-text'), 'the locatable part keeps normal highlights');
   assert.equal(mixed.filter(mark => mark.options.before).length, 0, 'missing HTML uses text highlights');
 });
@@ -42,12 +42,12 @@ test('rendered OCR recovers a word between damaged runs before selection and kee
   targets.push(rendered, new api.PdfConnections(locator, { raw: '', sourcePages: [1] }));
   visible.push({ number: 1, index: rendered });
   source.connect(targets);
-  const items = reviewCandidates(source, { fonts: false, edits: true, text: true, targets: targets }), gaps = items.filter(item => item.missing);
+  const items = reviewCandidates(source, { fonts: false, text: true, targets: targets }), gaps = items.filter(item => item.missing);
   const patch = items.find(item => item.comparison.html === 'l' && item.comparison.pdf === '1');
   assert.ok(patch, 'the locatable word uses rendered OCR as its replacement source');
   assert.equal(gaps.length, 2);
   const documentModel = new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
-  const marks = () => sourceDecorations(source, reviewCandidates(source, { fonts: false, edits: false, text: true, targets: targets, connections: source.targetConnections(targets) }), false, true, undefined, documentModel);
+  const marks = () => sourceDecorations(source, reviewCandidates(source, { fonts: false, text: true, targets: targets, connections: source.targetConnections(targets) }), documentModel);
   const initial = JSON.stringify(marks());
   assert.ok(marks().some(mark => mark.options.inlineClassName === 'mew-ocr-diff-text'));
   assert.equal(marks().filter(mark => mark.options.before).length, 0);
@@ -65,7 +65,7 @@ test('rendered OCR recovers a word between damaged runs before selection and kee
   }
   for (let end = 2; end < first.length; end++) source.remember(0, end, rendered, { start: 0, end });
   assert.equal(JSON.stringify(marks()), initial, 'transient selection mappings cannot evict the prepared HTML highlights');
-  assert.equal(sourceDecorations(source, reviewCandidates(source, { fonts: false, edits: false, text: false, targets: targets, connections: source.targetConnections(targets, false) }), false, false, undefined, documentModel).length, 0);
+  assert.equal(sourceDecorations(source, reviewCandidates(source, { fonts: false, text: false, targets: targets, connections: source.targetConnections(targets) }), documentModel).length, 0);
   assert.ok(api.applyTextEdits(source.source, patch.options[0].edits).includes('same patchab1e'));
 });
 
@@ -93,7 +93,7 @@ test('ME08-385 corrupted selections highlight remaining OCR ranges without inven
   locator.getDocumentIndex = () => extracted;
   source.connect([rendered, extracted]);
   const start = source.raw.indexOf('Das einzige'), end = source.raw.indexOf('unter-', start) + 6;
-  const connections = source.targetConnections(rendered, false);
+  const connections = source.targetConnections(rendered);
   for (const from of [start, source.raw.indexOf('Rivalität', start)]) {
     const location = locator.findLocations({}, [{ index: source, start: from, end,
       text: source.raw.slice(from, end), before: '', after: '' }])[0];
@@ -103,7 +103,7 @@ test('ME08-385 corrupted selections highlight remaining OCR ranges without inven
     assert.ok(rendered.raw.slice(hit.start, hit.end).includes('Schrecken vor der Leere'));
     if (from === start) assert.ok(rendered.raw.slice(hit.start, hit.end).startsWith('Das einzige'));
   }
-  assert.equal(source.targetConnections(rendered, false), connections, 'unreliable OCR ranges cannot become replacement mappings');
+  assert.equal(source.targetConnections(rendered), connections, 'unreliable OCR ranges cannot become replacement mappings');
 });
 
 test('missing OCR ranges exclude text confirmed in a rendered layer', () => {
@@ -113,8 +113,8 @@ test('missing OCR ranges exclude text confirmed in a rendered layer', () => {
   const rendered = new api.PdfConnections(locator, { raw: 'First passage. Last passage.', layer: {} });
   source.remember(0, 14, extracted, { start: 0, end: 14 });
   source.remember(0, 28, rendered, { start: 0, end: 28 });
-  source.targetConnections(extracted, false)[0].recovered = true;
-  const items = reviewCandidates(source, { fonts: false, edits: true, text: true, targets: [rendered, extracted] }).filter(item => item.missing);
+  source.targetConnections(extracted)[0].recovered = true;
+  const items = reviewCandidates(source, { fonts: false, text: true, targets: [rendered, extracted] }).filter(item => item.missing);
   assert.equal(items.length, 1);
   assert.equal(items[0].sourceStart, 28);
   assert.equal(source.remember(28, 14, rendered, { start: 0, end: 14 }), null);
@@ -125,7 +125,7 @@ test('ME08-385 recovered patches preserve shared words throughout the damaged fo
   const source = new api.PdfConnections(locator, fixture.source);
   const target = new api.PdfConnections(locator, { raw: fixture.raw, sourcePages: [408] });
   source.connect([target]);
-  const items = reviewCandidates(source, { fonts: false, edits: true, text: true, targets: [target] });
+  const items = reviewCandidates(source, { fonts: false, text: true, targets: [target] });
   for (const phrase of ['Art, wie man sie 1835 gegen', 'schlagen“, und zwar wegen', 'Schrecken vor der Leere', 'siehe vorl', 'Band, S. 176', '193']) {
     const start = source.raw.indexOf(phrase);
     assert.ok(start >= 0);

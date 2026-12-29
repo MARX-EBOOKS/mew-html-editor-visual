@@ -55,12 +55,12 @@ try {
     const connections = source.targetConnections(index);
     const canonical = new window.PdfSelectionDiff.PdfConnections(locator, '<p>Normal surrounding text for stable alignment.</p><p><em>Italic passage with enough letters.</em></p><p><strong>Bold passage with enough letters.</strong></p><p>Another correct reading here.</p>');
     canonical?.connect([index], pdf);
-    const canonicalFormats = window.PdfReviewProvider.locator.cacheReview({ index: canonical, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: canonical.targetConnections(index) }).items;
+    const canonicalFormats = canonical.reviewCandidates({ items: [], fontSpans: canonical.fontSpans(canonical.targetConnections(index)) }).items;
     return { url: pdf.ocrTextUrl, raw: index.raw,
       canonicalFormats: canonicalFormats.length,
       runs: index.fontRuns(),
-      formats: window.PdfReviewProvider.locator.cacheReview({ index: source, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: connections }).items.map(item => ({ text: item.text, font: item.font })),
-      texts: window.PdfReviewProvider.locator.cacheReview({ index: source }, { fonts: false, edits: true, text: true, targets: [index] }).items.map(item => item.comparison),
+      formats: source.reviewCandidates({ items: [], fontSpans: source.fontSpans(connections) }).items.map(item => ({ text: item.text, font: item.font })),
+      texts: source.candidates([index]).map(item => item.comparison),
       same: index === await locator.indexDocument(pdf), cached: !index.textLayer,
       geometryFree: index.pages.every(page => page.parts.every(part => !part.item && !part.bbox)),
       blocks: index.pages[0].blocks.length };

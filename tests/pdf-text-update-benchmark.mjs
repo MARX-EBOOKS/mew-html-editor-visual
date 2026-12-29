@@ -26,7 +26,7 @@ try {
         const locator = new PdfReviewProvider.PdfLocator({}, { document, getPdf: () => pdf, getSourcePages: () => numbers });
         const target = new PdfConnections(locator, { raw, pages, sourcePages: numbers });
         locator.documents.set(pdf, new Map([['pages:' + numbers.join(','), target]]));
-        const review = index => locator.cacheReview({ index, shared: index.getDifferences() }).items;
+        const review = index => index.reviewCandidates(index.getDifferences()).items;
         const initial = review(locator.editorSourceIndex(model));
         const changes = initial.filter(i => i.comparison.html === before && i.comparison.pdf === after && !i.missing);
         if (changes.length !== 1) throw new Error('Expected one recorded correction for ' + before + ' → ' + after);

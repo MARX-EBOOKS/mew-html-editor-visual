@@ -384,7 +384,6 @@ async function initializeReview() {
   }, { once: true });
   await import("./pdfdiff/pdf-review-provider.js");
   await window.PdfReviewReady;
-  window.PdfReviewProvider.locator.textEnabled = config.reviewSettings?.textDetection !== false;
   await import("./pdfdiff/pdf-selection.js");
   return message => {
     if (message?.type === "reviewClose") window.ReplacementReview?.close(true, false);

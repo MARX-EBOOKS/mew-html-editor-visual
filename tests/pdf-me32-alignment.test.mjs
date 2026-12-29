@@ -16,12 +16,12 @@ test('ME32-323 highlights both ends of a relocated footnote', async () => {
   const target = new api.PdfConnections(locator, { raw: fixture.raw,
     sourcePages: fixture.physical, parts: [] });
   index.connect([target]);
-  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   const at = index.raw.indexOf('etc.1)') + 4;
   assert.ok(at > 4);
   const deletion = items.find(item => item.sourceStart === at && item.sourceEnd === at + 1);
   assert.ok(deletion);
-  assert.deepEqual(JSON.parse(JSON.stringify(deletion.comparison)), { html: '1', pdf: '' });
+  assert.deepEqual([deletion.comparison.html, deletion.comparison.pdf], ['1', '']);
   const hit = index.range(target, at, at + 1);
   assert.ok(hit && hit.start === hit.end, 'the deletion has a PDF caret');
   assert.ok(target.raw.slice(0, hit.start).endsWith('Varlin etc.'), 'the caret belongs to the first etc.');
@@ -31,32 +31,22 @@ test('ME32-323 highlights both ends of a relocated footnote', async () => {
 });
 
 const reordered = JSON.parse(await readFile(new URL('./fixtures/pdf-selection-me32-496.json', import.meta.url), 'utf8'));
-test('ME32-496 reuses rejected cross-page gaps until a confirmed neighbour changes', () => {
+// Decision 16: unresolved gaps stay unconnected even on the first lookup.
+test('ME32-496 queries never retry rejected cross-page gaps', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const index = new api.PdfConnections(locator, reordered.source);
   const target = new api.PdfConnections(locator, { raw: reordered.raw.slice(reordered.pages[0].start, reordered.pages[0].end),
     layer: {}, parts: [] });
   index.connect([target]);
-  const remember = index.remember, failures = [];
-  index.remember = function (start, end, page, hit, ...rest) {
-    const result = remember.call(this, start, end, page, hit, ...rest);
-    if (!result) failures.push([start, end, hit.start, hit.end]);
-    return result;
-  };
+  index.remember = index.search = target.search = () => assert.fail('selection must reuse the prepared mapping');
   const forward = index.range(target, 0, index.raw.length);
   const reverse = index.range(target, 0, target.raw.length, true);
-  const first = failures.length;
-  assert.ok(first > 0, 'the reordered pages contain a rejected gap');
+  assert.equal(forward, null);
+  assert.equal(index.range(target, 0, index.raw.length), null);
   for (let repeat = 0; repeat < 10; repeat++) {
     assert.deepEqual(index.range(target, 0, index.raw.length), forward);
     assert.deepEqual(index.range(target, 0, target.raw.length, true), reverse);
   }
-  assert.equal(failures.length, first, 'forward and reverse lookups do not retry rejected gaps');
-  const state = index.connections.get(target);
-  state.ranges = state.ranges.map(connection =>
-    Object.defineProperty({ ...connection, gap: undefined }, 'target', { value: target }));
-  assert.deepEqual(index.range(target, 0, index.raw.length), forward);
-  assert.ok(failures.length > first, 'replaced neighbours trigger fresh comparisons');
 });
 
 for (const newline of ['\r\n', '\n']) test(`ME32-496 prepares footnotes reordered across PDF pages (${JSON.stringify(newline)})`, () => {
@@ -67,7 +57,7 @@ for (const newline of ['\r\n', '\n']) test(`ME32-496 prepares footnotes reordere
       sourcePages: reordered.physical, pages: reordered.pages, parts: [] });
     index.connect([target]);
     const pairs = index.targetConnections(target);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target], connections: pairs });
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target], connections: pairs });
     let previous = 0;
     for (const text of ['vorerst', 'Vereinigtem Königreich', 'englischen Gesetze über Beweisführung']) {
       const start = index.raw.indexOf(text), end = start + text.length;
@@ -84,7 +74,7 @@ for (const newline of ['\r\n', '\n']) test(`ME32-496 prepares footnotes reordere
     assert.ok(items.some(item => item.comparison.html === 'su' && item.comparison.pdf === 'ni'),
       'the OCR error in versuchte/vernichte remains reported');
     // Entries share the source index. Serializing it once per entry expands the entire review graph.
-    assert.deepEqual(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target], connections: pairs }), items,
+    assert.deepEqual(reviewCandidates(index, { fonts: false, text: true, targets: [target], connections: pairs }), items,
       'selection lookups do not change the prepared review');
     api.validateEdits(index.source, items.flatMap(item => item.options[0].edits));
   }
@@ -100,7 +90,7 @@ test('ME32-524 partial selections cannot suppress cross-page group recovery', as
     const start = index.raw.indexOf(word), at = target.raw.indexOf(word);
     if (word) assert.ok(index.remember(start, start + word.length, target, { start: at, end: at + word.length }));
     index.connect([target]);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     for (const text of ['8 S. G. ', 'sie 7 Eideshelfer', 'Will oder kann sie das nicht', 'Beste Grüße an Euch alle.']) {
       const from = index.raw.indexOf(text), end = from + text.length;
       assert.ok(from >= 0);
@@ -110,7 +100,7 @@ test('ME32-524 partial selections cannot suppress cross-page group recovery', as
     const hit = index.range(target, initials, initials + 8);
     assert.ok(hit, 'initials map before selection');
     assert.equal(target.raw.slice(hit.start, hit.end).trim(), '8 S. G,');
-    assert.deepEqual(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }), items,
+    assert.deepEqual(reviewCandidates(index, { fonts: false, text: true, targets: [target] }), items,
       'selection lookup does not change the prepared review');
     assert.ok(items.some(item => item.missing && item.comparison.html.includes('F. E.')),
       'the signature absent from OCR must still be reported');
@@ -124,7 +114,7 @@ test('ME32-099 prepares both bounded PDF pages without reusing an incomplete rev
   const target = new api.PdfConnections(locator, { raw: page.raw, sourcePages: page.physical, parts: [] });
   locator.getDocumentIndex = () => target;
   index.connect([target]);
-  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   for (const [html, pdf] of [['in Manchester', 'in Manchester'], ['– wirklich gekostet haben.“', 'r wirklich gekostet haben*']]) {
     const start = index.raw.indexOf(html), end = start + html.length;
     const hit = index.range(target, start, end);
@@ -174,7 +164,7 @@ test('ME32-151 prepares the rendered footnotes before placing missing-letter car
   const connections = index.targetConnections(layer);
   for (const [word, letter] of [['Führern', 'h'], ['Philipp', 'P']]) {
     const start = index.raw.indexOf(word) + word.indexOf(letter);
-    const item = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [layer, target] }).find(item => item.sourceStart <= start && item.sourceEnd > start);
+    const item = reviewCandidates(index, { fonts: false, text: true, targets: [layer, target] }).find(item => item.sourceStart <= start && item.sourceEnd > start);
     assert.ok(item && item.comparison.html.includes(letter));
     const hit = index.range(layer, item.sourceStart, item.sourceEnd, false, undefined, true);
     assert.ok(hit, `${word} has a prepared rendered-layer mapping`);
@@ -195,12 +185,12 @@ for (const page of pages) for (const newline of ['\r\n', '\n'])
     const source = page.source.replace(/\r?\n/g, newline), index = new api.PdfConnections(locator, source);
     const target = new api.PdfConnections(locator, { raw: page.raw, sourcePages: page.physical, parts: [] });
     index.connect([target]);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     const documentModel = new FixtureDocument({ model: {
       getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }),
       getOffsetAt: ({ column }) => column - 1
     } });
-    const marks = JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target) }), true, true, undefined, documentModel));
+    const marks = JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: index.targetConnections(target) }), documentModel));
     let previous = 0;
     for (const [html, pdf] of passages[page.number]) {
       const start = index.raw.indexOf(html), end = start + html.length;
@@ -214,7 +204,7 @@ for (const page of pages) for (const newline of ['\r\n', '\n'])
       const reverse = index.range(target, hit.start, hit.end, true);
       assert.ok(reverse && reverse.start <= start && reverse.end >= end - 1, `${html} maps back through the same alignment`);
     }
-    assert.equal(JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, edits: false, text: true, targets: [], connections: index.targetConnections(target) }), true, true, undefined, documentModel)), marks);
+    assert.equal(JSON.stringify(sourceDecorations(index, reviewCandidates(index, { fonts: true, text: true, targets: [], connections: index.targetConnections(target) }), documentModel)), marks);
     api.validateEdits(source, items.flatMap(item => item.options[0].edits));
     if (page.number === 162) {
       assert.ok(items.some(item => item.missing && item.comparison.html.includes('F. E.')),

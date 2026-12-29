@@ -257,7 +257,7 @@ class ReaderController {
     for (const id of ["pdf-selection-sync", "pdf-all-selections", "pdf-ocr", "pdf-font", "pdf-bold", "pdf-selection", "source-diff"])
       context.subscriptions.push(vscode.commands.registerCommand(`mewReader.toggle.${id}`, async () => {
         if (!this.panel) await this.open();
-        return this.panel?.webview.postMessage({ type: "reviewToggle", id });
+        return this.panel?.webview.postMessage({ type: "reviewToggle", id: id === "pdf-ocr" ? "pdf-text" : id });
       }));
     if (lastEditor) this.sync(lastEditor.document.uri).catch(this.report);
   }

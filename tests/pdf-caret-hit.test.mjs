@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 for (const root of ['public', 'mew-html-reader-vscode']) {
   const source = await readFile(new URL(`../${root}/pdfdiff/pdf-selection.js`, import.meta.url), 'utf8');
-  const start = source.indexOf('      const x = page && (event.clientX - page.left) / page.width;');
+  const start = source.indexOf('      let notice, nearest = Infinity, center = Infinity;');
   const end = source.indexOf('      if (notice)', start);
   assert.ok(start >= 0 && end > start);
   const hitTest = new vm.Script(`(() => { ${source.slice(start, end)} return notice?.id; })()`);
@@ -14,7 +14,7 @@ for (const root of ['public', 'mew-html-reader-vscode']) {
       const box = (x, y, w, h, caret = false) => ({ x: x / width, y: y / width, w: w / width, h: h / width, caret });
       const caret = { id: 'caret', box: box(100, 100, 4, 20, true) };
       const hit = (x, y, notices = [caret]) => hitTest.runInNewContext({
-        page: { left: 0, top: 0, width, height: width }, event: { clientX: x, clientY: y }, painted: { notices }
+        page: { left: 0, top: 0, width, height: width }, event: { clientX: x, clientY: y }, currentPointer: pointer => pointer.valid, painted: { notices, pointer: { valid: true } }
       });
       for (const [x, y] of [[92, 110], [112, 110], [102, 97], [102, 123]])
         assert.equal(hit(x, y), 'caret');

@@ -12,13 +12,12 @@ for (const page of pages) test(`ME08-${page.number} ordered OCR passages keep pa
   }) } });
   const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw, parts: [] });
   index.connect([target]);
-  const connections = index.pairs, items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const connections = index.pairs, items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   assert.ok(connections.length, 'recorded page must align with the article');
   for (const connection of connections) {
-    const diff = index.compare(connection);
-    assert.ok(diff);
-    assert.equal(diff.parts.map(p => p.html).join(''), index.raw.slice(connection.start, connection.end));
-    assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
+    assert.ok(connection.parts);
+    assert.equal(connection.parts.map(p => p.html).join(''), index.raw.slice(connection.start, connection.end));
+    assert.equal(connection.parts.map(p => p.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
   }
   for (const item of items) {
     if (item.missing) {
@@ -59,21 +58,22 @@ for (const page of pages) test(`ME08-${page.number} selections align both ways a
     'a selection starting in an unmapped running header must not enter the article');
 });
 
-test('ellipsis variants normalize equally on either side and keep replacement coordinates', () => {
+// Decisions 48 and 50 preserve compatibility characters and actual dot counts.
+test('ellipsis variants keep their own glyphs and replacement coordinates', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const variants = ['…', '...', '. . .', '.\n.\n.'];
   for (const html of variants) for (const pdf of variants) {
-    assert.equal(api.normalized(html).text, api.normalized(pdf).text);
+    assert.equal(api.normalized(html).text, html.replace(/\s/g, ' '));
+    assert.equal(api.normalized(pdf).text, pdf.replace(/\s/g, ' '));
     const source = `Viele Untersuchungen erfordern ${html} Nicht daß etwa. Tail wrong\n`;
     const index = new api.PdfConnections(locator, source), target = new api.PdfConnections(locator, {
       raw: `Viele Untersuchungen erfordern ${pdf} Nicht daß etwa. Tail right;\n`
     });
     const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
     assert.ok(connection);
-    const diff = index.compare(connection);
-    assert.equal(diff.parts.map(p => p.html).join(''), source);
-    assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+    assert.equal(connection.parts.map(p => p.html).join(''), source);
+    assert.equal(connection.parts.map(p => p.pdf).join(''), target.raw);
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
     assert.ok(items.length);
     api.validateEdits(source, items.flatMap(item => item.options[0].edits));
   }
@@ -87,10 +87,9 @@ test('expanded glyphs split by OCR changes never duplicate raw text', () => {
       const target = new api.PdfConnections(locator, { raw: `Before ${b} after right;\n` });
       const connection = index.remember(0, index.raw.length, target, { start: 0, end: target.raw.length });
       assert.ok(connection);
-      const diff = index.compare(connection);
-      assert.equal(diff.parts.map(p => p.html).join(''), source);
-      assert.equal(diff.parts.map(p => p.pdf).join(''), target.raw);
-      api.validateEdits(source, reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).flatMap(item => item.options[0].edits));
+      assert.equal(connection.parts.map(p => p.html).join(''), source);
+      assert.equal(connection.parts.map(p => p.pdf).join(''), target.raw);
+      api.validateEdits(source, reviewCandidates(index, { fonts: false, text: true, targets: [target] }).flatMap(item => item.options[0].edits));
     }
   }
 });
@@ -99,16 +98,17 @@ test('ASCII runs preserve Unicode normalization and raw UTF-16 highlight offsets
   const { normalized } = engine();
   const input = 'ABC ſß ﬃ ＡK\t😀\u00adwort-\nende';
   const result = normalized(input);
-  assert.equal(result.text, 'abc sss ffi ak 😀wortende');
-  assert.deepEqual(Array.from(result.starts), [0,1,2,3,4,5,5,6,7,7,7,8,9,10,11,12,12,15,16,17,18,21,22,23,24]);
-  assert.deepEqual(Array.from(result.ends), [1,2,3,4,5,6,6,7,8,8,8,9,10,11,12,14,14,16,17,18,19,22,23,24,25]);
-  const appended = normalized(input, normalized('prefix '), 7);
-  assert.equal(appended.text, 'prefix ' + result.text);
-  assert.deepEqual(Array.from(appended.starts.slice(7)), Array.from(result.starts, offset => offset + 7));
-  assert.deepEqual(Array.from(appended.ends.slice(7)), Array.from(result.ends, offset => offset + 7));
+  assert.equal(result.text, 'abc sß ﬃ ａk 😀wortende');
+  assert.deepEqual(Array.from(result.starts), [0,1,2,3,4,5,6,7,8,9,10,11,12,12,15,16,17,18,21,22,23,24]);
+  assert.deepEqual(Array.from(result.ends), [1,2,3,4,5,6,7,8,9,10,11,12,14,14,16,17,18,19,22,23,24,25]);
+  const section = normalized(input, 7);
+  assert.equal(section.text, result.text);
+  assert.deepEqual(Array.from(section.starts), Array.from(result.starts, offset => offset + 7));
+  assert.deepEqual(Array.from(section.ends), Array.from(result.ends, offset => offset + 7));
 });
 
-test('selections recover a gap by diffing between confirmed context in either direction', () => {
+// Decision 16: only preparation may fill a gap, regardless of selection order.
+test('selections reuse prepared gaps in either direction without adding connections', () => {
   for (const [reverseFirst, innerFirst] of [[false, false], [true, false], [false, true], [true, true]]) {
     const api = engine(), locator = new api.PdfLocator();
     const source = new api.PdfConnections(locator, { raw: 'First context. Lost passage. Last context.' });
@@ -118,7 +118,11 @@ test('selections recover a gap by diffing between confirmed context in either di
     source.remember(end, source.raw.length, target, { start: targetEnd, end: target.raw.length });
     assert.equal(source.range(target, 0, source.raw.length, false, first), null,
       'an explicit connection must cover the complete selection too');
-    source.search = target.search = () => { throw new Error('fallback must reuse confirmed context'); };
+    assert.equal(source.range(target, 14, end), null);
+    assert.equal(source.range(target, 14, targetEnd, true), null);
+    target.sourcePages = [1];
+    source.getDifferences([target]);
+    source.remember = source.search = target.search = () => assert.fail('selection must reuse confirmed context');
     const initial = source.range(target, innerFirst ? 14 : 0,
       innerFirst ? reverseFirst ? targetEnd : end : reverseFirst ? target.raw.length : source.raw.length, reverseFirst);
     assert.deepEqual([initial?.start, initial?.end], [innerFirst ? 14 : 0,
@@ -127,9 +131,6 @@ test('selections recover a gap by diffing between confirmed context in either di
     assert.deepEqual([forward?.start, forward?.end], [0, target.raw.length]);
     const reverse = source.range(target, 0, target.raw.length, true);
     assert.deepEqual([reverse?.start, reverse?.end], [0, source.raw.length]);
-    const connections = source.targetConnections(target, false);
-    source.range(target, 14, end);
-    assert.equal(source.targetConnections(target, false), connections, 'the recovered diff is reused');
   }
 });
 
@@ -194,7 +195,7 @@ test('whitespace runs keep their full raw range and remain compatible with dehyp
   assert.equal(result.text, 'a bc');
   assert.deepEqual(Array.from(result.starts), [0,1,7,12]);
   assert.deepEqual(Array.from(result.ends), [1,7,8,13]);
-  const appended = normalized('\t\nB', normalized('A '), 2);
+  const appended = normalized('A \t\nB');
   assert.equal(appended.text, 'a b');
   assert.deepEqual(Array.from(appended.starts), [0,1,4]);
   assert.deepEqual(Array.from(appended.ends), [1,4,5]);

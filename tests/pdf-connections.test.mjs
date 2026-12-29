@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { engine } from './support/pdf-harness.mjs';
 
-test('selection additions leave the prepared default mapping intact', () => {
+// Decision 81: no separate live mappings may invalidate a published result.
+test('a published mapping cannot acquire a second selection-only connection', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const source = new api.PdfConnections(locator, 'Before a unique selected word after.'), target = new api.PdfConnections(locator, source.raw);
   const defaults = source.connect([target]).pairs;
@@ -11,11 +12,10 @@ test('selection additions leave the prepared default mapping intact', () => {
   const selected = source.remember(start, end, target, { start, end });
   assert.equal(source.entry(start, end).index, source);
   assert.equal(source.pairs, defaults);
-  assert.ok(!defaults.includes(selected));
-  assert.ok(source.targetConnections(target, false).includes(selected));
+  assert.equal(selected, null);
+  assert.deepEqual(source.targetConnections(target), defaults);
   source.connect([target]);
-  assert.ok(!source.pairs.includes(selected));
-  assert.equal(source.range(target, start, end).connection, selected);
+  assert.equal(source.range(target, start, end).connection, defaults[0]);
 });
 
 test('font refresh invalidates classified results while retaining text alignment', () => {
@@ -28,9 +28,9 @@ test('font refresh invalidates classified results while retaining text alignment
     { start: end, end: source.raw.length, font: { italic: false, bold: false } }
   ] });
   source.connect([target]);
-  const original = source.getDifferences([target]), connection = source.targetConnections(target, false)[0];
-  const alignment = connection.editorDiff.parts;
-  const fonts = shared => locator.cacheReview({ index: source, shared }, { fonts: ['italic'] }).items;
+  const original = source.getDifferences([target]), connection = source.targetConnections(target)[0];
+  const alignment = connection.parts;
+  const fonts = shared => source.reviewCandidates(shared, true, ['italic']).items;
   assert.ok(fonts(original).some(item => item.font && item.text === 'word'));
   assert.equal(source.getDifferences([target]), original);
   assert.equal(source.fontsCurrent, true);
@@ -41,18 +41,18 @@ test('font refresh invalidates classified results while retaining text alignment
   const refreshed = source.getDifferences([target]);
   assert.notEqual(refreshed, original);
   assert.equal(refreshed.items, original.items);
-  assert.equal(refreshed.items.missingRanges, original.items.missingRanges);
+  assert.equal(refreshed.items.missing, original.items.missing);
   assert.equal(refreshed.missing, original.missing);
   assert.equal(fonts(original).filter(item => item.font).length, 1, 'the old snapshot keeps its own styles');
   assert.equal(fonts(refreshed).filter(item => item.font).length, 0);
-  assert.equal(connection.editorDiff.parts, alignment);
+  assert.equal(connection.parts, alignment);
   assert.equal(source.fontsCurrent, true);
   assert.equal(source.getDifferences([target]), refreshed);
 });
 
 test('a rendered layer can publish fonts without invalidating document text or missing anchors', () => {
   const api = engine(), locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
-  const raw = 'Alpha wrong omega.', source = new api.PdfConnections(locator, '<p>Alpha right omega.</p>');
+  const raw = 'Alpha wrong omega in a long and unambiguous paragraph.', source = new api.PdfConnections(locator, '<p>Alpha right omega in a long and unambiguous paragraph.</p>');
   const full = new api.PdfConnections(locator, { raw, sourcePages: [1], pages: [{ number: 1, start: 0, end: raw.length, parts: [] }] });
   const layer = new api.PdfConnections(locator, { raw, layer: { closest: () => ({ dataset: { pageNumber: 1 } }) }, parts: [] });
   const before = source.getDifferences([full, layer]);
@@ -75,23 +75,23 @@ test('a narrower preferred reading survives a competing passage starting earlier
   assert.equal(items[0].pdfRange.index, narrow);
 });
 
-test('an edit before a connection migrates one shared mapping without changing the old index', () => {
+// Decision 79: a fresh index must produce the same mapping regardless of edit history.
+test('an edit before a connection rebuilds the mapping without changing the old index', () => {
   const api = engine(), pdf = {};
-  let value = '<p>Lead.</p><p>Alpha wrong omega.</p>', version = 1;
+  let value = '<p>Lead.</p><p>Alpha wrong omega in a long and unambiguous paragraph.</p>', version = 1;
   const documentModel = new FixtureDocument({ model: { getValue: () => value, getVersionId: () => version } }), model = documentModel.model;
   const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) }, getPdf: () => pdf });
   const previous = locator.editorSourceIndex(documentModel), start = previous.raw.indexOf('Alpha');
-  const end = previous.raw.indexOf('\n', start), target = new api.PdfConnections(locator, 'Alpha right omega.');
+  const end = previous.raw.indexOf('\n', start), target = new api.PdfConnections(locator, 'Alpha right omega in a long and unambiguous paragraph.');
   locator.environment.getTargets = () => [target];
   const connection = previous.remember(start, end, target, { start: 0, end: target.raw.trimEnd().length });
-  previous.compare(connection);
   previous.connect([target]);
-  const snapshot = JSON.stringify(connection.editorDiff.parts), alignment = connection.editorDiff.parts;
+  const snapshot = JSON.stringify(connection.parts), alignment = connection.parts;
   value = value.replace('Lead.', 'A longer lead.'); version++; documentModel.update(documentModel.content);
-  const current = locator.editorSourceIndex(documentModel), migrated = current.targetConnections(target, false)[0];
+  const current = locator.editorSourceIndex(documentModel), [migrated] = current.connect([target]).pairs;
   assert.equal(current.targetConnections(target)[0], migrated);
-  assert.equal(migrated.editorDiff.parts, alignment);
-  assert.equal(JSON.stringify(connection.editorDiff.parts), snapshot);
+  assert.deepEqual(migrated.parts, alignment);
+  assert.equal(JSON.stringify(connection.parts), snapshot);
   const at = current.raw.indexOf('wrong'), hit = current.range(target, at, at + 5);
   assert.equal(target.raw.slice(hit.start, hit.end), 'right');
 });
@@ -119,7 +119,7 @@ test(`ME33-705 aligns ${split ? 2 : 1} final pages before ${count} later quotati
   assert.ok(source.pairs.every(p => p.targetEnd <= pages[end - 1].end));
   assert.deepEqual(Array.from(items, i => [i.comparison.html, i.comparison.pdf]), [['–', '-'], ['–', '-']]);
   const later = pages[end].start;
-  assert.equal(source.locate(target, target.entry(later, later + quote.length), true), null);
+  assert.equal(source.range(target, later, later + quote.length, true), null);
   for (const { index } of source.raw.matchAll(/–/g)) {
     const hit = source.range(target, index, index + 1);
     assert.equal(hit.start, index);

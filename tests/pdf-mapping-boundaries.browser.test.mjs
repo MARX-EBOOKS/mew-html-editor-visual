@@ -34,22 +34,27 @@ for (const folder of ['public', 'mew-html-reader-vscode']) {
         target = new PdfSelectionDiff.PdfConnections(locator, { raw,
           parts: [{ start: 0, end: raw.length, font: { italic: false, bold: false } }] });
         index.remember(0, index.raw.length, target, { start: 0, end: raw.length });
-        const shared = index.getDifferences([target]);
-        const data = locator.cacheReview({ index, shared, items: shared.items });
-        const marks = api.sourceDecorations(index, data.items, true, true, undefined, documentModel);
+        const data = locator.completeReview();
+        const marks = api.sourceDecorations(index, data.items, documentModel);
         const editor = { document: documentModel, getModel: () => model };
         window.PdfSelection = { locator, editor, selectionEnabled: true };
         window.ReaderUI = { getPdfViewer: () => ({ pdfDocument: pdf }) };
-        const start = index.raw.indexOf('WRoot'), notice = { html: 'WRoot', pdf: 'VRoot', source: { index, start, end: start + 5 } };
-        const selected = locator.reviewItems({ request: { notice } }).selection;
-        const group = locator.reviewLists.get(selected), location = locator.findLocations(pdf, [selected.pdfSource], true)[0];
+        const start = index.raw.indexOf('WRoot');
+        window.PdfSelection.notice = { html: 'WRoot', pdf: 'VRoot', source: { index, start, end: start + 5 } };
+        const mixed = locator.selectionReview().selection;
+        const styles = mixed.group.formats.length;
+        // Switching to text-only must preserve both italic spans and the selected text group.
+        locator.fontStyles = [];
+        const selected = locator.selectionReview().selection;
+        const group = selected.group, location = locator.findLocations(pdf, [selected.pdfSource], true)[0];
         return { parsedIndex: documentModel.parse() === documentModel.parse(),
-          rawHasOptions: shared.items.some(item => 'options' in item), count: group.items.length,
+          styles, hasEdits: !!group.edits, count: group.items.length,
           marks: marks.length, mapped: location.targets.map(item => item.text).join(''),
-          replaced: documentModel.applyEdits(group.edits).source };
+          replaced: documentModel.applyEdits(group.items.flatMap(item => item.options[0].edits)).source };
       });
       assert.equal(result.parsedIndex, true);
-      assert.equal(result.rawHasOptions, false);
+      assert.equal(result.hasEdits, false);
+      assert.equal(result.styles, 2);
       assert.equal(result.count, 2);
       assert.ok(result.marks >= 2);
       assert.equal(result.mapped, 'VRoot');

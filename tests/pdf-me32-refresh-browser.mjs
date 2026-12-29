@@ -44,7 +44,7 @@ try {
     });
     const items = await page.evaluate(() => {
       const editor = readerMonaco.editor, index = PdfSelection.locator.editorSourceIndex(editor.document);
-      return window.PdfReviewProvider.locator.cacheReview({ index: index }, { fonts: false, edits: true, text: true, targets: PdfSelection.locator.environment.getTargets() }).items.slice(0, 5)
+      return index.candidates(PdfSelection.locator.environment.getTargets()).slice(0, 5)
         .map(item => ({ start: item.sourceStart, end: item.sourceEnd, html: item.comparison.html }));
     });
     for (const item of items) {

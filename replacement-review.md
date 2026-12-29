@@ -4,22 +4,24 @@ Monaco 一侧通过 Content Widget 挂载共用弹窗，由编辑器管理锚点
 
 PDF 审阅使用原有紧凑弹窗，每次显示一个候选，通过前后条按钮切换差异；候选列表中文字差异排在格式差异之前。替换并保存沿用同模式候选替换规则；预览和差异高亮保持原有行为。
 
-打开差异或选择文字后，PDF 指针高亮当前同模式候选组，不依赖“预览”开关；“预览”在 Monaco 中按字符显示该组的修改，“替换&保存”应用同一组。选中的词干或短语沿用 Monaco 匹配并保留大小写及词尾；单字符差异只在相同词语上下文中分组。关闭弹窗后恢复默认差异高亮。
+打开差异后，PDF 侧会标出同组位置。Monaco 预览只展示当前项的修改。“替换&保存”一次提交同组修改，按钮不显示批量总数。关闭弹窗后恢复默认差异高亮。
 
 关闭 PDF 默认差异高亮时，点击差异或选择文字仍显示当前同模式组的 PDF 高亮；关闭弹窗后清除该组高亮。
 
-选区对照复用选中范围内的字体候选。多处差异先显示总数，再列出文字、斜体和粗体中实际不一致的项目。点击“替换&保存”后，弹窗自动切换到下一条未处理的差异。没有下一条时，弹窗保留并显示末尾或无差异提示。
+选区对照复用选中范围内的字体候选。提示中的数量只统计选区内的差异。点击“替换&保存”后，弹窗自动切换到下一条未处理的差异。没有下一条时，弹窗保留并显示末尾或无差异提示。
+
+仅规范化前原文不同的选区只读，弹窗只标出实际不同的字符。空格和换行分别以淡色中点和段落符号显示，复制时保留原文。确认缺文时保留完整 HTML 和缺文提示，缺文本身不加下划线。混合选区中的其他文字或格式差异仍单独标出。
 
 `index.html` 和 `reader.html` 共用“审阅”按钮及“审阅选项”菜单。按钮直接打开 PDF 差异审阅；双窗口时使用当前配对编辑器，同时显示源码与 PDF 弹窗。
 
-- `public/pdfdiff/pdf-review-provider.js`：统一加载入口；普通函数负责 PDF 文字、字体元数据和渲染层样式读取及共享读取缓存，`PdfLocator` 负责索引准备；管理 PDF 文字/格式候选、差异标记和替换操作，向共用弹窗提供数据与动作。
+- `public/pdfdiff/pdf-review-provider.js` 提供统一的审阅请求入口、对照行、源码标记和替换操作。`PdfLocator` 管理页组索引、字体读取和跨页定位。
 - `public/editor-core.js`：`DocumentModel` 持有编辑器 model、版本快照和 HTML 解析结果，负责编辑校验和提交。PDF 流程使用的源码分段、文字替换和格式替换直接由 `PdfConnections` 读取自身的源码、坐标和标签属性生成，不增加中间基类。
-- `public/pdfdiff/pdf-selection-diff.js`：文本归一化、差异计算、单段正反向字符映射与选区差异模式匹配，不读取页布局或审阅状态。
-- `public/pdfdiff/pdf-connection.js`：`PdfConnections` 构造函数直接接收 HTML 字符串、`DocumentModel` 或已解析索引；HTML 解析仍由 `DocumentModel.parse()` 完成。PDF 索引实例保存自己的 `pdf/sourcePages/raw/pages/task`；读取、字体准备与 DOM 测量继续使用 provider 的现有入口，连接类不再重复转接这些职责。`normalized: null` 表示读取尚未完成，归一化结果发布后才可供同步定位。`connect()` 维护确认映射和 `pairs`；页级锚点、跨页切分和定位结果由 connection 生成，界面装饰由 provider 生成。
+- `public/pdfdiff/pdf-selection-diff.js` 负责文本归一化、字符路径、双向坐标和选区裁切。
+- `public/pdfdiff/pdf-connection.js` 维护 HTML 与 PDF 的连接。`getDifferences()` 提供原始差异，传入检测设置时提供筛选后的队列和普通分组。`selectionCandidates()` 复用已有候选匹配选区总 pattern。
 - `public/pdfdiff/replacement-review.js`：共用弹窗、会话、前后条导航、保存和分窗切换，以及通用文字范围测量、叠层绘制、Monaco 标记缓存、选区命中与清理；提供 `ReplacementReview` 注册接口和 `ReviewHighlights.create()`，每个高亮调用方创建独立实例。
 - `public/pdfdiff/pdf-selection.js`：PDF 与源码选区的双向定位、选区跟踪和滚动；发布已准备好的映射数据，不创建弹窗或判断字体差异。
 
-弹窗锚点由 provider 在可见页面上测量；页面索引实例的 `reviewAnchors` 按候选保存映射与相对边界，继续按连接变化失效并随滚动和缩放换算坐标。Provider 提供 PDF 高亮数据，由独立的 `ReviewHighlights` 实例测量、合并、绘制、缓存与清理；选区模块仅传入映射后的范围，对照内容由 provider 按需准备。源码装饰在生成时只保留字符和插入标记，不生成随后丢弃的行边标记及其提示。
+`PdfLocator.reviewAnchors()` 复用可见页已绘制的高亮框。当前项缺少可用坐标时才单独测量，优先采用实际点击位置。`ReviewHighlights` 负责范围测量、绘制与清理。
 
 `documentModel.snapshot` 直接保存当前 `{ source, version }`；`update` 随模型内容事件统一维护正文、快照和保存确认信息。`documentModel.index` 是公开的 HTML 派生索引；`parse(document)` 按需生成它，正文或版本变化时由 `update` 清空。索引中的 `tags` 保存标签配对 `pairs/byStart`，由同一次扫描生成；`parse` 开头的 `rules` 集中控制标签分类、换行及字体规则，pair 保留开标签节点，格式索引引用该节点的同一份 `definition`；`TagEditor.detect` 优先复用同一正文的这份结果，缺少索引时保留原有独立检测。TagEditor 可接收原生 Monaco editor 或现有 Controller；没有 DocumentModel 时通过 Monaco 原生接口提交编辑，不同 PDF 的连接缓存保留在 provider。编辑统一进入 `documentModel.applyEdits(edits, options)`：不传 `editor` 时返回编辑后的文本；传入 `{ editor, selections, origin }` 时检查文档归属、编辑数组的版本和只读状态；异步提交先通过 `validateEdits` 生成携带不可枚举 `versionId` 的编辑数组，再按一次撤销操作提交并恢复选择区。独立文本通过 `new DocumentModel({ text })` 处理。审阅会话等待异步提交完成后再刷新队列。
 
@@ -57,17 +59,17 @@ ReplacementReview.register({
 });
 ```
 
-`context.documentModel` 是当前编辑器 model 所属的 `DocumentModel`。调用前通过 `await window.PdfReviewReady` 完成初始化。`PdfLocator.editorSourceIndex(documentModel)` 按模型、PDF 和页范围复用 `PdfConnections`；`index.getDifferences()` 只准备该快照的映射与原始差异区间，不构造 UI 选项或 edits。`locator.reviewItems(context)` 返回可供审阅的完整队列，`cacheReview(data, options)` 统一处理字体筛选、候选组装、选区分组和替换计划。`index.formatDifferences()` 已移除。源码装饰由 `PdfReviewProvider.sourceDecorations()` 提供，PDF 审阅的 HTML 编辑操作由 `PdfConnections` 直接生成，`DocumentModel` 校验并提交。
+调用前等待 `window.PdfReviewReady`。`PdfLocator.prepareReview(context)` 校验 PDF、编辑器和文档版本。`editorSourceIndex(documentModel)` 复用当前文档的解析结果，并核对 PDF 与页组。分窗共用阅读器的 locator。
 
-`locator.findLocations(pdf, entries, visibleOnly)` 控制可见页与全文索引加载，调用 `PdfConnections.locations()` 完成页级映射；selection 只消费定位结果。单段字符映射由 `mapDiffRange()` 提供，选区中的同类差异由 `matchingChanges()` 匹配。`ReviewHighlights` 通过 `fontRuns(start, end, true)` 取得节点范围，继续独立负责测量与绘制。
+`locator.findLocations(pdf, entries, visibleOnly)` 使用候选自带的双向范围，临时选区通过 `range()` 查询已有映射。locator 按页切分范围，缺文复用 `missingRange()` 的锚点。批量定位只测量当前项和已有标记。
 
-注册 PDF 审阅时，`locator` 直接提供共享 `PdfLocator` 实例，宿主调用其 `reviewItems(context)`，不经 `provide` 转接。当前 `model/index` 由 locator 持有，弹窗 context 不保存 `index/targets` 副本。队列准备时统一确定 `data.partial` 和候选列表，`cacheReview()` 共用组装流程；完整队列按 pattern 分组，快速结果按候选自身分组。预览、高亮和替换直接从 `reviewLists` 读取准备好的分组，不经过转发包装或重新扫描候选。`prepareReview()` 只校验普通上下文并更新共享索引；provider 的 `onDifference()`、`onReviewClosed()` 分别处理弹窗事件和关闭状态，选中事件直接将整理好的 `request` 传给 `reviewItems(context)`，不再通过 locator 临时存取 `reviewRequest`，也不绑定或改写实例方法；携带 `source` 的 `reviewItems(context)` 继续复用 `indexDocument/indexFonts` 的读取缓存。无参 `reviewItems()` 也会显式取得当前模型版本的索引，独立模型入口传入 `model` 更新索引；`index.getDifferences()` 只计算所属索引快照，不再通过属性读取切换 locator 的当前索引。源码发布事件只传编辑器、PDF、目标和开关，由 provider 准备源码索引。其他 provider 保持 `provide(context)` 接口。
+PDF 注册一个 `pdf-ocr` provider。`reviewRequest()` 统一处理自动弹窗、菜单、灯泡和 Hover。宿主优先使用请求的有效快照，需要准备索引时调用 `locator.reviewItems(context)`。其他 provider 使用 `provide(context)`。`PdfSelection` 通过 `onSources()` 更新标记，`onClose()` 负责弹窗临时状态清理。
 
 `provide(context)` 接收 `editor/model/documentModel/source/version/signal/request`，返回候选数组或 `{ items }`。每个候选有唯一字符串 `id`，每个选项有唯一字符串 `id`。首项默认选中，选择保存于 `state.choices`。
 
-PDF 选区通过结果的 `selection` 独立提供，不替换、合并或重排 `items` 中的差异。非空选区以选中的片段本身作为上下文：即使处在不同词的词首、词尾或词中，词的其余部分不同也不影响分组。在索引的可见文本 `raw` 中精确查找选中片段，然后通过 `differencesIn(start, end)` 反查范围内已有的文字差异。该查询使用差异快照中的有序 `text` 和累计结束位置 `textEnds` 二分定位，不重新比较 PDF；`pattern()` 将内部差异的数量、相对位置、缺失标记及 HTML/PDF 文本纳入同组条件。只有选中片段和内部 pattern 都相同的位置才支持一键批量替换、同组预览和高亮；普通差异和无文本的插入光标仍使用原有词上下文规则。组内选区不插入导航队列。队列快照不变时，换选区复用原有 `items/entries/edits/plans`，只组装本次选区组；候选和数组的分组归属统一存入已有的 `reviewLists`，不保留第二份候选到分组的映射。普通选区复用已有编辑方案，切入差异内部或未进入默认队列的特殊选区仍沿用原有局部转换；其他命中位置只按索引生成对应编辑，不再运行局部 diff。`selection.queueRange` 保存当前选区在原始队列中覆盖的首末下标，弹窗显示 `3–5 / 20` 这样的序号范围；上一条从首项向前、下一条从末项向后。若选区差异没有进入默认队列，显示 `选区 / 总数`，以源码位置确定前后条。会话的 `selection` 仅在审阅选区时存在，导航或正文重算后清空；预览、分窗同步、替换保存和原生 Hover 共用该选区项及 provider 已准备的源码映射。
+`selection` 保留选区对照，`items` 保持原始队列顺序。`differencesIn()` 查询覆盖项，`selection.queueRange` 记录首末下标。覆盖第 3 至 5 条时，上一条到第 2 条，下一条到第 6 条。普通候选按词上下文分组。主动选取的额外上下文参与完整匹配，内部变化的数量、相对位置及两侧原文均须相同。可拆分的单项局部变化按同组相对范围替换。文字和格式分开匹配，部分选中的格式只修改本处选中范围。含缺文的混合选区整段只读，可以点具体差异查看该项。
 
-选区定位按需取得当前页的 scope 和映射，选区命中、缺失项查询统一使用 `differencesIn()`，不主动刷新整份连接或生成完整差异队列。完整差异及装饰更新统一走已有的 `queueWarm()` 空闲调度；拖选期间暂停，松开后等待交互空闲，完成后重新定位、补齐缺失项。已有快照的选区请求直接查询缓存；异步返回后核对交互序号和选区，模型版本、编辑器及 PDF 归属复用 `prepareReview()` 校验，丢弃过期请求。普通源码刷新复用同一份差异结果，不清空当前选区分组。Monaco/原生编辑器的灯泡和补全回调只读取同版本、同 PDF、同探测设置的已准备方案，等待后台更新，不在每次选区变化时触发完整 diff。
+“PDF 校对”控制联动和审阅。文字、斜体、粗体探测独立设置，源码和 PDF 默认高亮分别控制。启用联动时就开始建立页组索引，先发布文字差异，随后读取与 HTML 有连接的页面字体。切换探测设置和字体到达均复用已有字符路径。
 
 `content(state, item)` 定义弹窗内容；没有当前候选时 `item` 为 `undefined`。`comparison` 是行数组，每行包含 `label` 和 `parts: [{ text, changed, italic, bold }]`。弹窗用文本节点显示原文。文字、斜体和粗体差异均加底色，点击任一行的选区高亮可聚焦对应片段。默认加粗差异文字。对照中任一行含粗体时，两行都保留原字重，改用下划线强调差异。`range` 控制源码选区。`options` 定义显示的单选项；`applyLabel` 定义操作文字；`advance/expanded/all: false` 可隐藏对应操作。`title` 可覆盖注册名称。公共模块不推导 HTML/PDF 对照、替换范围或裁剪方式。
 
@@ -77,7 +79,7 @@ PDF 选区通过结果的 `selection` 独立提供，不替换、合并或重排
 
 预览开启时，Monaco 灯泡提供当前拟议方案的 quick fix，复用预览的所选 `edits`（包括同组替换），并携带模型版本；应用后可撤销。`ReplacementReview.bindSuggestions(editor, provide)` 接收返回 `{ label, edits }[]` 的同步回调，让差异处的参考建议在弹窗关闭或预览关闭时仍然可用。PDF provider 复用当前索引、候选缓存和 pattern 词边界，保留原始替换方案中的标签位置；缺失 OCR 与格式差异不生成输入补全。仅手动输入、粘贴后自动打开 Monaco 建议列表，移动光标及程序修改不触发；输入法组合期间等待组合结束。单行 pattern 以可接受的补全项显示，接受后替换当前位置的完整 pattern；跨行方案仍通过灯泡或审阅操作处理。两类入口都检查当前模型、只读状态和原文；编辑器释放时注销 provider。验证：`node tests/replacement-suggestions-browser.mjs`。
 
-可选接口保留 `isEnabled/setEnabled/available/isCurrent/onSelect/presentation`。点击差异标记打开候选队列。选区与全文审阅使用相同的文字差异判定，归一化后相同的文字不触发差异弹窗，也不参与替换。拖选或双击文字时，含差异的选区在两侧均显示完整对照、前后条导航和选区替换。导航后切换到对应的单条候选。开启“所有选区均弹窗”后，PDF 侧的普通选区展示带格式的 HTML 原文。无差异时，分窗 HTML 侧和 VS Code 悬浮提示只提供“查看PDF”，没有对应 OCR 文字时不弹出。审阅菜单优先复用当前选区对照，没有可用的选区对照时打开全文队列。替换并保存会一次提交当前文件内所有相同 pattern 的修改。`containsSelection(item, request)` 判断选区是否属于当前候选。仅有 `setEnabled` 的功能注册为独立开关。`ReplacementReview.invalidate(id)` 使外部依赖变化后的会话失效并自动重新计算。
+点击差异标记打开候选队列。仅规范化前原文不同的选区自动显示只读对照。“选取时默认弹窗”还允许完全一致的选区自动弹窗。主动查看时有选区就优先显示选区。VS Code 保留原生 Hover，查看 PDF 与替换保存共用当前文档版本校验。
 
 双窗口切回阅读器或编辑器时，以 `document.hasFocus()` 配合窗口 `blur` 判断是否离开窗口：首次点击保留两边弹窗，随后点击其他位置才关闭。弹窗在后台打开或刷新也保留此状态；焦点进入内嵌 iframe 不算切换窗口。键盘开始操作后恢复普通关闭行为，窗口切换用的修饰键及 Alt+Tab 不消耗首次点击保护；关闭按钮始终生效。
 
@@ -87,10 +89,10 @@ PDF 选区通过结果的 `selection` 独立提供，不替换、合并或重排
 
 公共弹窗仅在当前文件的候选中移动，到首尾后禁用对应方向；没有候选时禁用前后条。不读取全局文件列表，也不自动打开其他文件。
 
-切换编辑器模型或整体载入文件内容时关闭旧弹窗，不显示旧会话的“重新计算”提示。点击当前高亮差异内或手动修改文本时保留弹窗；点击其他位置关闭弹窗。同一文件内的普通编辑自动更新候选，输入停顿 300 毫秒后计算，输入法组合期间等待组合结束。检测到手动修改后显示保存提醒，按钮改为“保存修改”，仅保存当前内容，不替换下一条；保存成功后恢复“替换&保存”。正常的“替换&保存”先替换当前候选，成功后保存，替换失败时不保存。手动修改仅更新已有候选：删除已修正项、平移其他项坐标，未完全修正时只对该候选重新比较，不重新发现全文件候选。对照 PDF 变化也自动重新计算。PDF 单条替换继续使用当前候选，不重新提取全文，更新剩余候选的源码坐标；与修改冲突的候选移除。
+切换模型时关闭旧会话。同一文件内手动编辑会使旧候选失效，待输入暂停后重新计算并保留光标位置。替换前校验版本和各处原文，替换成功后保存。按已提交编辑的长度变化修正导航偏移，保留末尾返回操作。
 
 独立 `html_pattern_review/` 页面及其 Python 保存接口保持原有工作流。
 
 验证入口：`node tests/replacement-review-browser.mjs`（编辑器、阅读器、当前文件前后条及边界、换文件关闭弹窗、共享弹窗、PDF 替换及分窗）；`node --test tests/pdf-selection-diff.test.mjs tests/pdf-selection-highlight.test.mjs`（定位与高亮）。浏览器 PDF 差异测试使用受控文字层，不代表整卷扫描 PDF 验证。
 
-候选归属：provider 的普通缓存只保存候选队列与分组；选区结果按通知对象在 `reviewLists` 中复用，不修改普通缓存。当前导航位置及选区候选由审阅会话维护，调用 `provider.apply(state, all)` 时通过 `state.item` 直接传入当前候选，provider 不再查询或决定当前项。编辑器实际选区通过 `getSelection()/getSelections()/setSelection()` 读取和修改；选区候选是本次比较结果，不是另一份编辑器选区。高亮分组直接从 `reviewLists` 读取，不再写入会话 context。
+`PdfSelection.notice` 持有当前选区。打开的会话持有自己的选区与文档快照。普通候选通过 `item.group` 访问分组。预览或替换时按需生成编辑，PDF 不提供全队列替换。

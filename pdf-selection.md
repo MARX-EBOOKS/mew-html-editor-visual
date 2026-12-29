@@ -80,85 +80,50 @@ review candidates, provider actions, and source decorations. It loads
 `pdf-connection.js` for the mapping controller, `pdf-selection-diff.js` for normalization,
 text comparison and matching, and `replacement-review.js` for shared
 highlight/selection tools, popup sessions, navigation, and saving.
-The shared popup loads candidates directly from the registered `locator` instance.
-`PdfLocator.prepareReview(context)` validates and fills PDF/editor/model fields,
-registers or reuses the shared source index through `editorSourceIndex()`, and
-returns it for context checks (or `null` if invalid). Source-bearing
-`reviewItems(context)` requests prepare the review through `indexDocument()`
-and `indexFonts()`, reusing their existing caches when needed.
-Each PDF/page interval is cached as a `PdfConnections` instance. It owns its
-`pdf`, `sourcePages`, `raw`, `pages`, loading `task`, and per-page font work.
-Only completed normalization makes it available to synchronous lookups; cancelled
-or failed reads are removed so later requests can retry. Locator `model`, `pdf`, and `options` are direct
-fields; editor changes update model/PDF state at `editorSourceIndex()`. Options
-are updated in place so existing indexes share them. Rendered page indexes own
-per-candidate anchor caches; the provider uses these while measuring visible pages.
-PDF reading and font preparation stay in the existing provider entrypoints; the
-connection class holds their results and task state without separate forwarding methods. The constructor accepts
-an HTML string or a `DocumentModel` directly, replacing the source-index factory.
-Availability, session checks, source events, and review actions share this method.
-Provider event handlers `onDifference()` and `onReviewClosed()` handle popup
-routing and dismissal separately; `onDifference()` selects a notice and passes its
-request directly to `reviewItems(context)`, without temporary locator state.
-`prepareReview()` receives ordinary contexts only.
-`reviewItems()` explicitly selects the current editor source index before reading
-its differences. `index.getDifferences()` computes and caches only that index
-snapshot; it does not switch the locator or follow a newer editor snapshot.
-`PdfLocator.reviewItems(context)` returns the shared
-`items`, groups, edits, and suggestion plans. The locator owns its current
-`model`, `index`, and PDF; `editorSourceIndex()` updates the shared model/index
-on cache hits, adopted selection indexes, and rebuilds; it also updates the
-current PDF and the per-model/PDF cache through the same write path. Prepared consumers call `locator.reviewItems()`
-without preparing it again or copying it through popup context. Source events
-publish the editor and PDF targets; the provider prepares the source index.
-Popup `editor/model/source/version` live only in `state.context`.
-Repeated notices reuse the
-existing review list and candidate objects, retaining their anchor caches. Prepared indexes return synchronously,
-while the first document load returns a promise. Callers may `await` either result.
-PDF/font reads are asynchronous; candidate calculation still runs synchronously
-on the main thread. There is no PDF `provide` adapter.
-The provider reuses each connection's cached text diff.
-Text comparisons use Monaco with the local fallback inside `pdf-selection-diff.js`.
-`PdfReviewReady` resolves after review initialization;
-`PdfReviewProvider.prepare()` starts this preparation on demand; `pdf-selection.js` awaits it and obtains its locator through the provider.
-`PdfReviewProvider.start()` owns editor startup and the VS Code source-model/message bridge; `replacement-review.js` retains popup and highlight UI.
-Its `new PdfReviewProvider.PdfLocator(options, environment)` API creates a locator
-with reader-local caches. Options, environment, document, source/document caches,
-review anchors, and the current PDF cache key belong to each instance; locator methods live
-on the prototype. Selection exposes this locator as `PdfSelection.locator`;
-review, including the split editor window, consumes the same locator. Each Monaco
-model/PDF pair owns one current `PdfConnections` index. Editor, full-PDF and
-rendered-page indexes use this same class without document-model inheritance.
-HTML source/coordinate data comes from the versioned editor-core index; each
-comparison references that snapshot and owns its PDF mapping state. The index exposes `source` (HTML
-text when available), `raw`, `normalized`, source offsets, formats, `connections`,
-`prepared` (file-wide comparison state), `targets` and the anchor-search index.
-`connections` holds one shared record per target index: `ranges` contains live
-mappings, `scope` and `matches` contain page lookup state, and `preparedRanges`
-retains the default mappings while selections update the live ranges. There are
-no separate live-mapping and scope tables. Connections link directly to their
-non-enumerable `target`; `pairs()` returns those existing connection objects.
+`PdfReviewReady` resolves after the provider and its dependencies load.
+`PdfSelection.locator` supplies one `PdfLocator` to the reader and its paired editor window.
+`prepareReview(context)` checks the editor, model, PDF and version before using
+`editorSourceIndex()`. The parsed HTML snapshot keeps its comparisons keyed by PDF
+and checks the page interval before reuse. The locator caches PDF page groups
+and checks the source model before reusing column order. It drops cancelled reads.
 
-`prepare()` returns the shared preparation snapshot and compares changed
-connections. `pairs(targets, true)` reuses its prepared pair list for those same
-targets. `getDifferences()` checks PDF font versions and caches the candidates derived
-from those comparisons;
-`candidates()` and `formatDifferences()` consume the same alignment and font
-results. `entry()` constructs source ranges and search context for all callers. `search()` performs
-text lookup; `locate()` first reuses mappings, then searches and confirms a fallback
-hit in either direction. `missingRange()` uses the same coverage to anchor missing
-text. Scoped locations already contain absolute offsets.
+`PdfSelection` owns the current notice. It publishes source changes directly through
+`onSources()`. The `pdf-selection-difference` event carries the measured selection.
+The provider routes automatic, menu, lightbulb and Hover requests through `reviewRequest()`.
+An open session keeps its own snapshot. Closing a popup calls `onClose()` and suppresses
+further notifications from the same interaction.
 
-`editorSourceIndex()` keeps the model/PDF lifecycle and calls `index.inherit(previous)`
-when creating a replacement index. Each old connection is transformed once and
-that result is reused in live mappings and prepared scopes. Unchanged text/font
-results are retained; edited connections are recomputed. Default prepared mappings
-remain distinct from live selection additions.
+`index.getDifferences()` supplies the underlying alignment. With detection settings
+it supplies the filtered queue, pattern groups and lazy edit options. `completeReview()`
+reads this queue and optionally finds the requested item. Source decorations consume
+the filtered items directly. Editor suggestions reuse the same options when requested.
+Accessing an option's edits prepares that correction. The shared
+popup loads the queue through `locator.reviewItems(context)` when a request has
+no prepared snapshot. `selectionReview()` uses `differencesIn()` and the existing
+character path to build a local comparison without changing the queue.
+The popup caches one set of rows and uses the current item for inline preview.
+Replace and save validates all edits in the selected group together.
 
-Priority candidates shift only HTML offsets and clear `pdfSource` alongside the
-existing editor range/preview caches; `cacheReview()` rebuilds it from the current
-index. Missing anchors reuse inherited connections before queue preparation,
-preserving their PDF coordinates. HTML commands retain the `missing` classification.
+Each `diffIndex` connection has absolute
+HTML and PDF offsets and a non-enumerable `target`. Its `parts` store plain
+intervals with relative UTF-16 offsets. `cut()` reads the preceding endpoint
+and slices both original strings. `refine()` and `project()` update the same
+instance before publication. `mapRange()` reads that path in either direction.
+
+`connect()` prepares the group. The HTML and PDF orderings reference the same
+connections. `getDifferences()` reuses the text queue when new fonts arrive.
+Text candidates reference the changes in `reviewRanges`. The popup converts a
+single change to local coordinates for display. `items.missing` holds the
+accepted omissions used for marks, reverse selection and `missingRange()`.
+`missingRange()` only projects published anchors. `findLocations()` splits mapped
+ranges at page boundaries. `locateLayer()` uses the page offsets while the text
+matches, then falls back to `range()` for a changed layer. Only entries without
+source coordinates use `search()` for contextual lookup.
+
+`editorSourceIndex()` creates a new snapshot after an edit. `inherit()` shares
+prepared connections only when visible text is unchanged. Source coordinates
+and formatting belong to the new snapshot. Changes to visible text trigger
+fresh alignment.
 The paired HTML window reuses the reader's locator when binding its provider.
 Both windows share the same document cache, page scope, connections and candidates;
 an editor-local locator must not replace the reader's index after an edit.
@@ -166,12 +131,10 @@ an editor-local locator must not replace the reader's index after an edit.
 Callers use `index.raw`, `index.getDifferences()`, `index.locateSource()`
 and `index.locateLayer()` directly. Text/font edits and source decorations use the
 same index's coordinates and formatting. `lowerBound()` remains a stateless offset
-helper. `comparisonParts()` stays in the diff script; provider row presentation,
-review queues, popup state and measured geometry keep their existing owners.
+helper. The provider prepares popup rows and review queues.
 Each HTML index builds its entity-decoding template on demand; its
 environment supplies the current PDF, page indexes, idle scheduling and cancellation.
-`PdfLocator.findLocations()` controls visible-page and document loading;
-`PdfConnections.locations()` assembles page mappings and missing-text targets.
+`PdfLocator.findLocations()` assembles page targets and missing-text anchors.
 `pdf-selection.js` captures selections, supplies that environment, and uses its
 results to scroll and publish selection mappings. `pdf-review-provider.js` supplies
 PDF ranges and source decorations to its own `ReviewHighlights` instance.
@@ -181,46 +144,16 @@ overlay painting/cleanup, Monaco decoration caches and marker selection through
 independent and have no PDF or review-provider dependency.
 
 The provider supplies PDF content and actions to the shared popup host, documented in [replacement-review.md](replacement-review.md).
-The “审阅 / 批量替换” submenu has separate switches for PDF review and bidirectional
-selection highlighting. The review popup selects a source field; this script reacts
-through its ordinary selection listener and never opens or manages that popup.
-`PdfSelection.enabled` reports difference highlighting; `selectionEnabled` reports selection synchronization.
+The “PDF 校对” switch controls selection synchronization and review.
+Text, italic and bold detection have independent settings. Turning off either
+side's default highlighting leaves Hover, explicit review and selection review available.
+“选取时默认弹窗” adds automatic popups for identical selections. Differences confined to
+normalization open a read-only comparison.
 
-Selection events carry rendered index/range metadata. The provider resolves those
-ranges against the saved OCR sequence before producing text or format notices.
-`pdf_text_backend.py` owns PDF text extraction, font metadata, persistent caches,
-and canonical format runs. `local-ocr-text-reader.js` loads that saved data and
-owns all frontend PDF font reading, including text-layer font lookup, operator
-inspection, shared font tasks, and PDF.js fallback when the cache is unavailable.
-`pdf-review-provider.js` owns frontend text/font reading and candidate assembly.
-`pdf-selection-diff.js` owns character mappings, `pdf-connection.js` owns page
-connections and the source edits used by PDF review. `editor-core.js` owns
-HTML parsing, edit validation and document commits.
-The browser owns HTML bold/italic interpretation,
-format comparison and source format edits. `differences()` classifies text changes
-and unchanged font runs in one traversal per connection; candidates and decorations
-reuse that result until the source or connection diff changes. `indexFonts()` uses
-the same saved document index without additional PDF reads; only a text-layer
-fallback delegates font extraction to the OCR reader.
-Font differences are emitted only for unchanged aligned characters.
-Failed text requests can retry; document mappings
-and cancellation remain local to each locator. Monaco loading also shares one
-pending request. Source edits create a new snapshot for the pair; its connections
-inherit safe mappings and invalidate affected text/font results, including format
-changes from markup-only edits. Selection, decorations and review use that snapshot. Manual edits and replacements rediscover review candidates instead of
-only shifting the previous list; unchanged candidates keep their selected choices. Shared text significance and changed-range rules live
-in `pdf-selection-diff.js`; settings persistence and DOM measurement live in
-`pdf-review-provider.js`; popup session state lives in `replacement-review.js`.
-Rendered layer indexes use a 24-page LRU; evicted layer observers are disconnected.
-Each retained page keeps at most 32 geometry results. Per-target transient selection
-mappings keep at most 128 entries, while required prepared passage mappings remain
-available. Page preparation ignores LRU ordering and prunes contained mappings with
-a sorted sweep instead of comparing every pair.
-The “PDF 斜体／粗体探测” menu entry lists styled PDF runs that can be mapped to the
-current HTML, with source navigation. This is inspection only; it does not change
-HTML markup automatically. Font metadata loads with OCR page reads without rendering or
-modifying the PDF. An OCR font describes the hidden text layer, not the scan's
-visible letter shapes.
+Text indexing starts when the PDF and HTML page group are available. The provider
+publishes text before requesting font metadata for connected pages. PDF.js text
+layers supply geometry. `reviewAnchors()` uses painted boxes for visible group
+members and measures only the focused item if necessary.
 Retained OCR font declarations participate in comparisons even for invisible text
 (rendering modes 3 and 7), non-embedded fonts, or fonts shared with visible text.
 The popup identifies these as OCR declarations, without claiming scan verification.
@@ -270,17 +203,10 @@ zoom, and rotation invalidate the relevant cache.
 Wheel, touch, scrollbar interaction, and PDF navigation keys cancel pending automatic
 positioning, including a delayed match or text layer. A new source selection can
 position the PDF again. These listeners are passive and never consume scrolling.
-Routine viewport events do not prepare mappings or reload the source. Render events
-share one idle preparation queue, and provisional and confirmed matches use the same
-painting path. Full-PDF normalization yields between complete-line chunks and pauses
-briefly during PDF or editor interaction. Cache keys contain matching text and notices,
-so scrolling never serializes the entire source index.
-Each text layer keeps up to 32 coordinate results for the current source index. Repeated
-selections reuse those ranges and update existing overlay rectangles. Source versions
-and rebuilt text layers invalidate the cache. Pending comparison popups belong to their
-paint result, so an older popup cannot return after the overlay has been reused.
-Each cached result also retains its original-text popup diff, so returning to the same
-selection does not compare the readings again. Alignment creation reuses an existing
+Rendered layers share a preparation queue. Page indexing yields periodically
+during scrolling and editing. A new source version or layer invalidates stale
+locations. Pending popups must still match the selection and interaction that
+created them. Alignment creation reuses an existing
 connection for the same source and target intervals, and whole-text alignments reuse
 the indexes' normalization maps. Partial ranges normalize independently to preserve
 selection boundaries around line hyphens and Unicode characters.
@@ -291,7 +217,7 @@ corresponding HTML source in Monaco. Tags and decoded entities retain their
 original source offsets, including selections spanning inline formatting or PDF
 pages. The same contextual matching handles repeated phrases and small OCR
 differences; an ambiguous or missing match leaves Monaco's selection unchanged.
-Web review popups in either pane show both readings, queue navigation and replacement controls for selections containing differences. In VS Code, source selections open a native Hover without queue navigation. Follow its PDF link to open the review popup at the mapped PDF selection. Previous and next remain available in the popup.
+Web review popups show both readings for editable differences. A selection that differs only before normalization opens a read-only comparison. Only the differing original characters are marked. Dots and paragraph signs show changed spaces and line breaks without changing copied text. If OCR text is missing, the popup shows the complete HTML and a warning. Other differences in the selection remain individually accessible. In VS Code, follow the native Hover link to open the review popup with queue navigation.
 With “Show popup for all selections” enabled, the PDF popup shows formatted HTML for matching text. For matching text, the separate HTML window and VS Code hover offer a link to the PDF when OCR text is available. Review menu actions reuse the current selection comparison when available and otherwise open the document queue.
 Each row preserves the bold and italic styles of its source. Replace and save
 applies the selected corrections and their matching patterns throughout the
@@ -331,8 +257,9 @@ Selections use this fallback order:
 The last fallback may highlight multiple occurrences and does not establish a source
 location for reverse selection. Conflicting learned replacements are ignored. The
 patches exist only in the current source/PDF mapping; neither document is changed.
-Multiple selections are supported and fall back individually. Matching ignores case, normalizes
-ligatures and quotation marks, and joins words hyphenated across line breaks.
+Multiple selections are supported and fall back individually. Matching ignores case, uses
+NFC, folds long s and quotation marks, and joins words hyphenated across line breaks.
+Compatibility ligatures and the distinction between ß and ss are preserved.
 HTML tags in source selections are removed and entities decoded before matching.
 Both directions use the same full-document text index, cached by Monaco model
 version. Unsaved content changes clear stale highlights and wait for a 350 ms typing
@@ -414,18 +341,11 @@ hyphen-only changes are filtered from source decorations.
 Prepared document alignment covers matching passages
 outside the visible PDF pages once extraction completes; uncertain passages stay unmarked.
 Edits, document switches, PDF replacement, and stopping the script clear stale decorations.
-If Monaco cannot load, times out, throws, or returns incomplete ranges, difference
-decorations and changed-word emphasis in comparison popups are disabled. The local
-engine can still supply selection mapping. Bounded local edit distance
-continues to determine OCR acceptance; Monaco diff grouping does not change that
-threshold. The local fallback trims shared prefixes and suffixes.
-A Levenshtein wavefront skips equal character runs and tracks only reachable edit
-diagonals. Distance checks stop at their tolerance and retain the current frontier;
-detailed comparisons retain compact traceback for reconstructing both complete
-readings, stopping at 128 edits. Larger differences do not create a local character
-mapping. Popup emphasis and editor decorations require a successful Monaco comparison.
-This preserves character insertion, deletion, substitution, and Unicode
-handling without allocating a matrix proportional to both file lengths.
+The comparison first trims shared prefixes and suffixes. A bounded edit
+wavefront skips matching runs and stores only reachable diagonals for traceback.
+When a full review exceeds 128 character edits, word alignment supplies anchors
+for local character refinement. Both hosts use this path even when the Monaco
+editor is available. The editor still renders source decorations and previews.
 Highlight geometry uses one DOM Range across the selected OCR spans and combines
 adjoining rectangles on the same line. All comparison popups are populated on
 the next task after the highlight, so their text and layout do not delay highlighting.
@@ -434,10 +354,9 @@ Clearing or replacing a selection discards its pending popup.
 The script captures the private PDF.js viewer through its runtime events, even
 when injected after the PDF has loaded. It searches the rendered text layer on
 visible pages for highlight coordinates and retries as text layers render. The
-document text index is cached per PDF. Scanning yields between pages and waits
-while PDF or editor interaction continues. Each scanned page extends the normalized
-text and UTF-16 offset mappings, retaining hyphenated page continuations, without
-a second whole-document normalization pass. Visible text-layer node mappings
+document text index is cached by PDF and page group. Scanning yields between pages.
+The group is normalized once so hyphenated words spanning page boundaries retain
+their original UTF-16 offsets. Visible text-layer node mappings
 are prepared when pages render and reused across selections. Selections run immediately,
 without the former 160 ms debounce. Binary search visits only the spans intersecting
 a match; the existing OCR spans are never split or rewritten.

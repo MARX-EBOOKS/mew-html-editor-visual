@@ -14,12 +14,12 @@ for (const page of pages) test(`ME08-${page.number} OCR differences use ordinary
   const index = new api.PdfConnections(locator, page.source), target = new api.PdfConnections(locator, { raw: page.raw, sourcePages: [page.physical], parts: [] });
   index.connect([target]);
   locator.getDocumentIndex = () => target;
-  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }), missing = items.filter(item => item.missing);
+  const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] }), missing = items.filter(item => item.missing);
   assert.ok(items.length, 'normal differences take priority when the OCR mapping is reliable');
   if (page.number === 452) assert.ok(missing.some(item => item.comparison.html.includes('Namentlich schwankte Fleury')),
     'unresolved OCR retains selection review after shared phrases are recovered');
   const documentModel = new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }), model = documentModel.model;
-  const decorations = () => sourceDecorations(index, reviewCandidates(index, { fonts: false, edits: false, text: true, targets: [], connections: index.targetConnections(target) }), false, true, undefined, documentModel);
+  const decorations = () => sourceDecorations(index, reviewCandidates(index, { fonts: false, text: true, targets: [], connections: index.targetConnections(target) }), documentModel);
   const marks = JSON.stringify(decorations());
   for (const item of missing) for (const segment of index.sourceSegments(item.sourceStart, item.sourceEnd)) assert.ok(decorations().some(mark =>
     !mark.options.before && mark.options.inlineClassName === 'mew-ocr-diff-text'
@@ -32,6 +32,12 @@ for (const page of pages) test(`ME08-${page.number} OCR differences use ordinary
       [item.sourceStart + 1, item.sourceStart + 1], [item.sourceEnd - 1, item.sourceEnd - 1]]) {
       const location = locator.findLocations({}, [{ index, start, end, marked: start === end,
         text: index.raw.slice(start, end), before: '', after: '' }], true)[0];
+      // Trimming both ends of a one-character omission leaves an invalid interval.
+      if (start > end) {
+        assert.equal(location.targets.length, 0);
+        assert.ok(!location.notice);
+        continue;
+      }
       if (!location.notice?.missing) {
         assert.ok(location.targets.length, 'a confirmed normal mapping takes priority over the reminder');
         continue;
@@ -43,10 +49,10 @@ for (const page of pages) test(`ME08-${page.number} OCR differences use ordinary
       assert.equal(JSON.stringify(decorations()), marks, 'selection leaves the prepared HTML ranges fixed');
     }
   }
-  assert.equal(sourceDecorations(index, reviewCandidates(index, { fonts: false, edits: false, text: false, targets: [target], connections: index.targetConnections(target, false) }), false, false, undefined, documentModel).length, 0);
+  assert.equal(sourceDecorations(index, reviewCandidates(index, { fonts: false, text: false, targets: [target], connections: index.targetConnections(target) }), documentModel).length, 0);
   assert.equal(index.source, page.source);
   delete target.sourcePages;
-  assert.equal(reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).filter(item => item.missing).length, 0, 'a clipped visible page cannot establish missing file edges');
+  assert.equal(reviewCandidates(index, { fonts: false, text: true, targets: [target] }).filter(item => item.missing).length, 0, 'a clipped visible page cannot establish missing file edges');
 });
 
 test('ME08-327 recovers exact words before its first passage without treating the page header as a replacement', () => {
@@ -57,7 +63,7 @@ test('ME08-327 recovers exact words before its first passage without treating th
   const start = index.raw.indexOf('erklärt:'), end = start + 'erklärt:'.length;
   const range = index.range(target, start, end);
   assert.equal(target.raw.slice(range.start, range.end), 'erklärt:');
-  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   assert.ok(!items.some(item => item.sourceStart < end && item.sourceEnd > start));
   assert.ok(items.some(item => item.missing && item.comparison.html.includes('Kinkel')));
   assert.ok(!items.some(item => item.comparison.pdf.includes('Die großen Männer des Exils')));
@@ -68,7 +74,7 @@ test('ME08-452 recovers shared phrases when punctuation noise exceeds the fine t
   const page = pages.find(page => page.number === 452), index = new api.PdfConnections(locator, page.source);
   const target = new api.PdfConnections(locator, { raw: page.raw, sourcePages: [page.physical], parts: [] });
   index.connect([target]);
-  const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] });
+  const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] });
   for (const text of ['Dronke und', 'Abend wieder zu ihm', 'nur im ersten', 'An die Redaktion der', 'während welcher Zeit ihm']) {
     const start = index.raw.indexOf(text), end = start + text.length;
     assert.ok(start >= 0);
@@ -98,7 +104,7 @@ test('missing-context popup shows an ordinary text comparison and warning withou
   const provider = providers.get('pdf-ocr'), index = new api.PdfConnections(new api.PdfLocator({}, { document: { createElement: () => ({}) } }), '<p>Missing from OCR. A confirmed passage with enough words to match uniquely.' + ' Missing ending.'.repeat(10) + '</p>');
   const target = new api.PdfConnections(index, { raw: 'A confirmed passage with enough words to match uniquely.', sourcePages: [1] });
   index.connect([target]);
-  const item = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).filter(item => item.missing)[0];
+  const item = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).filter(item => item.missing)[0];
   const content = provider.content({ context: { index, documentModel: new FixtureDocument({ model: { getPositionAt: at => ({ lineNumber: 1, column: at + 1 }) } }) } }, item);
   assert.match(content.message, /OCR.*缺少.*文字/u);
   assert.equal(content.comparison.length, 1);
@@ -117,7 +123,7 @@ test('ME08-453 normal diff resolves the missing phrase without selecting its who
   locator.getDocumentIndex = () => target;
   const text = 'gemacht, die in Beziehung zu de', start = index.raw.indexOf(text), end = start + text.length;
   assert.ok(start >= 0);
-  assert.ok(!reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).filter(item => item.missing).some(item => item.sourceStart < end && item.sourceEnd > start));
+  assert.ok(!reviewCandidates(index, { fonts: false, text: true, targets: [target] }).filter(item => item.missing).some(item => item.sourceStart < end && item.sourceEnd > start));
   const location = locator.findLocations({}, [{ index, start, end, text, marked: true }], true)[0];
   assert.ok(!location.notice?.missing);
   assert.ok(location.targets.length);
@@ -136,7 +142,7 @@ test('missing additions have no fabricated PDF carets and retain missing-context
   visible.push({ number: 1, index: rendered });
   index.connect([target, rendered]);
   locator.getDocumentIndex = () => target;
-  const connections = index.targetConnections(rendered, false), gaps = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).filter(item => item.missing);
+  const connections = index.targetConnections(rendered), gaps = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).filter(item => item.missing);
   assert.equal(gaps.length, 2);
   for (const [side, gap] of gaps.entries()) {
     const { targets, notice } = locator.findLocations({}, [{ index, start: gap.sourceStart, end: gap.sourceEnd,
@@ -146,5 +152,5 @@ test('missing additions have no fabricated PDF carets and retain missing-context
     assert.equal(notice.source.start, gap.sourceStart);
     assert.equal(notice.source.end, gap.sourceEnd);
   }
-  assert.equal(index.targetConnections(rendered, false), connections, 'a missing addition cannot become a confirmed OCR mapping');
+  assert.equal(index.targetConnections(rendered), connections, 'a missing addition cannot become a confirmed OCR mapping');
 });

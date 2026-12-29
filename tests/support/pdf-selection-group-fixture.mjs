@@ -38,8 +38,8 @@ export function selectionFixture(cases, { markup = text => text } = {}) {
   function select(query, replacement, paragraph = 0, from = 0) {
     const start = starts[paragraph] + cases[paragraph].text.indexOf(query, from), end = start + query.length;
     selectedRange = `${start}:${end}`;
-    const notice = { html: query, pdf: replacement, source: { index, start, end } };
-    const data = locator.reviewItems({ ...context, request: { notice } });
+    window.PdfSelection.notice = { html: query, pdf: replacement, source: { index, start, end } };
+    const data = locator.selectionReview();
     return { data, item: data.selection, state: { context, items: data.items, item: data.selection, position: data.selection?.queueRange?.[0] ?? 0 } };
   }
   return { window, locator, index, target, provider, providers, context, editor, model, documentModel, cases, starts, base, select, listeners,

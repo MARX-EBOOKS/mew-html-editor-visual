@@ -104,8 +104,7 @@ try {
     const overlay = div.querySelector('.mew-pdf-selection-highlight:not(.mew-pdf-review-pointer)');
     const actual = overlay.firstChild.getBoundingClientRect();
     const index = PdfSelection.locator.editorSourceIndex(testEditor.document);
-    const item = window.PdfReviewProvider.locator.cacheReview({ index: index, items: [] }, { fonts: ['italic', 'bold'], edits: true, connections: index.targetConnections(PdfSelection.locator.environment.getTargets(), false) }).items[0];
-    item.pdfSource = { index, start: item.sourceStart, end: item.sourceEnd };
+    const [item] = index.getDifferences([], { text: false, fonts: ['italic', 'bold'] }).items;
     return { visible: getComputedStyle(overlay).visibility, actual: [actual.left, actual.right], expected: [expected.left, expected.right],
       anchor: PdfSelection.locator.reviewAnchors([item.pdfSource]).get(item.pdfSource), popup: document.querySelector('.replacement-review').getBoundingClientRect().toJSON() };
   });

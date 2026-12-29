@@ -38,15 +38,15 @@ function replay(name) {
   const source = new api.PdfConnections(locator, html);
   const target = new api.PdfConnections(locator, { raw, sourcePages: numbers, pages: pages.map(page => ({ parts: [], ...page })) });
   locator.documents.set(pdf, new Map([['pages:' + numbers.join(','), target]]));
-  const shared = source.getDifferences();
-  const { items } = locator.cacheReview({ index: source, shared });
+  locator.index = source;
+  const { items } = locator.completeReview();
   return { source, target, locator, items };
 }
 
 function checkReading({ source, target, items }, name) {
   assert.ok(source.pairs.length, name + ' has no mappings');
   for (const pair of source.pairs) {
-    const { parts } = source.compare(pair);
+    const { parts } = pair;
     assert.equal(parts.map(p => p.html).join(''), source.raw.slice(pair.start, pair.end), name);
     assert.equal(parts.map(p => p.pdf).join(''), target.raw.slice(pair.targetStart, pair.targetEnd), name);
   }
@@ -95,7 +95,7 @@ function checkSelection({ source, target, locator, items }, name) {
   for (const find of occurrences) {
     const from = source.raw[find](word), to = from + word.length, at = target.raw[find](ocr);
     assert.ok(at >= 0, name + ' missing OCR phrase ' + ocr);
-    const forward = source.locate(target, source.entry(from, to));
+    const forward = source.range(target, from, to);
     assert.deepEqual([forward?.start, forward?.end], [at, at + ocr.length], name + ' HTML to PDF');
     const back = source.locateSource([{ index: target, start: at, end: at + ocr.length }]);
     assert.deepEqual([back.hit?.start, back.hit?.end], [from, to], name + ' PDF to HTML');
@@ -103,8 +103,8 @@ function checkSelection({ source, target, locator, items }, name) {
   if (name === 'ME06-292') {
     // The same amount occurs on several rows. Only this row ends at the page break.
     assert.equal(source.raw.slice(end + 1, end + 20), '.........50 863 150');
-    const dots = source.locate(target, source.entry(end + 1, end + 10));
-    const amount = source.locate(target, source.entry(end + 10, end + 20));
+    const dots = source.range(target, end + 1, end + 10);
+    const amount = source.range(target, end + 10, end + 20);
     assert.deepEqual([dots?.start, dots?.end], [1163, 1163]);
     assert.deepEqual([amount?.start, amount?.end], [1163, 1173]);
     assert.equal(target.raw.slice(amount.start, amount.end), '50 863 150');

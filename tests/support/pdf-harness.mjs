@@ -9,12 +9,12 @@ function section(source, start, end) {
   assert.ok(a >= 0 && b > a, `PDF test adapter needs updated boundaries: ${start}`);
   return source.slice(a, b);
 }
-const preparationEntry = section(reviewFile, '  prepareReview(context = {}) {', '  reviewItems(').trim();
-const reviewEntry = section(reviewFile, '  reviewItems(', '  get currentReview() {').trim();
-const mappingSection = section(reviewFile, '// Source/PDF mapping and candidate generation.',
+const preparationEntry = section(reviewFile, '  prepareReview(', '  reviewItems(').trim();
+const reviewEntry = section(reviewFile, '  reviewItems(', '  completeReview(').trim();
+const mappingSection = section(reviewFile, '// PDF page indexing, review presentation and editor integration.',
   '// Shared popup and session initialization.').replace(preparationEntry, '').replace(reviewEntry, '');
 const selectionFile = await readFile(new URL('../../public/pdfdiff/pdf-selection.js', import.meta.url), 'utf8');
-const mappingSource = '(() => {\n' + mappingSection + '\nwindow.PdfReviewProvider = { PdfLocator, textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, sourceHover, fontSummary, comparisonRows, reviewIds, readPageText, readPageFonts, layerFonts };\n})();';
+const mappingSource = '(() => {\n' + mappingSection + '\nwindow.PdfReviewProvider = { PdfLocator, textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, sourceHover, fontSummary, comparisonRows, groupEdits, reviewId, readPageText, readPageFonts, layerFonts };\n})();';
 // Adapt page assembly and delegate selection mapping to the production connection class.
 const selectionMappingSource = mappingSource.replace('window.PdfReviewProvider =', `class SelectionLocator extends PdfLocator {
   constructor(options = {}, environment = {}) {
@@ -41,7 +41,7 @@ const diffSource = coreSource + '\n' + (await Promise.all(['pdf-selection-diff.j
   .map(name => readFile(new URL('../../public/pdfdiff/' + name, import.meta.url), 'utf8')))).map(inlineModule).join('\n') + textEditFixture;
 const engineSource = diffSource + '\n' + selectionMappingSource;
 const highlightSource = popupSource.split('// Shared review popup, session, navigation and saving.')[0];
-const providerSource = highlightSource + '\n(() => {\nconst pdfT = globalThis.MewTranslate || String.raw;\nconst nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;\nconst { fontKeys } = window.PdfSelectionDiff;\nconst { PdfLocator, textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, sourceHover, fontSummary, comparisonRows, reviewIds, readPageText, readPageFonts, layerFonts } = window.PdfReviewProvider;\n'
+const providerSource = highlightSource + '\n(() => {\nconst pdfT = globalThis.MewTranslate || String.raw;\nconst nativeEditor = !!window.PdfSelectionOptions?.nativeEditor;\nconst { PdfLocator, textItemBaseline: pdfTextBaseline, fontStyle: pdfFontStyle, sourceDecorations, sourceHover, fontSummary, comparisonRows, groupEdits, reviewId, readPageText, readPageFonts, layerFonts } = window.PdfReviewProvider;\n'
   + section(reviewFile, '// PDF comparison is one review provider. Selection synchronization remains independent.', 'window.PdfReviewReady = (async () => {')
     .replace('function presentation(context, item) {', `PdfLocator.prototype.prepareReview ||= function ${preparationEntry};\nPdfLocator.prototype.reviewItems ||= function ${reviewEntry};\nfunction presentation(context, item) {`)
   + section(reviewFile, '  host = window.ReplacementReview;', '  return window.PdfReviewProvider;')
@@ -78,12 +78,18 @@ function locator(options = {}, environment = {}, script = engineSource, globals 
   return new window.PdfReviewProvider.PdfLocator(options, environment);
 }
 const { sourceDecorations, PdfConnections, PdfLocator } = engine();
-const reviewCandidates = (index, { items, ...options } = {}) => new PdfLocator().cacheReview({ index, items }, options).items;
-function connectionParts({ diffIndex }, rows) {
+// Synthetic fixtures also exercise intentionally incomplete connection sets.
+function reviewCandidates(index, { targets, connections = targets ? index.targetConnections(targets) : index.pairs,
+  items = index.candidates(targets, connections), fonts = true, text = true } = {}) {
+  const fontSpans = fonts && index.fontSpans(connections);
+  return index.reviewCandidates({ items, fontSpans }, text, fonts === true ? undefined : fonts || []).items;
+}
+function connectionParts(rows) {
   const parts = [];
   for (const [html, pdf, changed] of rows) {
     const previous = parts.at(-1);
-    parts.push(new diffIndex(html, pdf, previous?.end, previous?.targetEnd, changed));
+    const start = previous?.end ?? 0, targetStart = previous?.targetEnd ?? 0;
+    parts.push({ html, pdf, start, targetStart, end: start + html.length, targetEnd: targetStart + pdf.length, changed: changed ?? html !== pdf });
   }
   return parts;
 }

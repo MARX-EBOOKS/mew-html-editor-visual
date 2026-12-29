@@ -24,8 +24,8 @@ test('a clicked PDF range remains the popup anchor when source remapping loses t
   const item = { sourceStart: 6, sourceEnd: 7, comparison: { html: 'é', pdf: 'e' },
     pdfSource: index.entry(6, 7, true) }, measured = { left: 41, top: 52, bottom: 61 };
   const request = { side: 'pdf', notice: { source: { index, start: 6, end: 7 } }, anchor: measured };
-  locator.reviewAnchors = entries => {
-    assert.equal(entries.length, 0);
+  locator.reviewAnchors = (entries, pdf, focus) => {
+    assert.equal(focus, null);
     return new Map();
   };
   assert.equal(providers.get('pdf-ocr').presentation({ editor, request }, item).anchor, measured);
@@ -58,10 +58,11 @@ test('popup candidates share one selection lookup and the missing text caret', a
   locator.environment.getVisiblePages = () => [{ number: 1, index: target }];
   source.remember(14, 18, target, { start: 6, end: 10 });
   const shared = { items: [{ sourceStart: 14, sourceEnd: 18 }, { sourceStart: 6, sourceEnd: 13, missing: true }] };
+  shared.items.missing = [shared.items[1]];
   source.getDifferences = () => shared;
   source.missingRange = () => ({ start: 5, end: 5, endBias: true });
-  const { items: [item, missing] } = locator.cacheReview({ index: source, shared }, { changes: [], edits: false });
-  assert.equal(shared.items[0].pdfSource, undefined);
+  const { items: [item, missing] } = source.reviewCandidates(shared);
+  assert.equal(shared.items[0].pdfSource, item.pdfSource);
 
   const findLocations = locator.findLocations.bind(locator);
   const [location] = findLocations(pdf, [missing.pdfSource], true);
@@ -71,10 +72,12 @@ test('popup candidates share one selection lookup and the missing text caret', a
   let lookups = 0;
   locator.findLocations = (...args) => {
     lookups++;
-    assert.deepEqual(Array.from(args[1]), [item.pdfSource, missing.pdfSource]);
+    assert.deepEqual(Array.from(args[1]), [item.pdfSource]);
     return findLocations(...args);
   };
   const editor = { getDomNode: () => ({ ownerDocument: { defaultView: window } }) };
+  item.group.items.push(missing);
+  highlights.getHighlight = () => ({ notices: [{ source: { index: source, candidateId: missing.id }, box }] });
   const presentation = providers.get('pdf-ocr').presentation({ editor }, item);
   assert.equal(lookups, 1);
   assert.equal(presentation.anchor, presentation.highlights[0]);
@@ -90,7 +93,7 @@ test('source decorations retain whether their candidate is text or font', () => 
   const text = { sourceStart: 1, sourceEnd: 2, comparison: { html: 'é', pdf: 'e' } };
   const font = { sourceStart: 1, sourceEnd: 8, text: 'Réforme', font: { italic: false, bold: false } };
   const model = { getOffsetAt: position => position.column - 1, getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) };
-  const marks = api.sourceDecorations(index, [text, font], true, true, undefined, { model,
+  const marks = api.sourceDecorations(index, [text, font], { model,
     rangeAt: (start, end) => ({ startLineNumber: 1, startColumn: start + 1, endLineNumber: 1, endColumn: end + 1 }) });
 
   assert.equal(marks.find(mark => mark.options.inlineClassName === 'mew-ocr-diff-text').reviewItem, text);
@@ -109,7 +112,7 @@ test('a text difference precedes the overlapping font difference', () => {
   const source = new api.PdfConnections(locator, '<p><i>Réforme</i></p>'), raw = 'Reforme';
   const target = new api.PdfConnections(locator, { raw, parts: [{ start: 0, end: raw.length, font: { italic: false, bold: false } }] });
   const connection = source.remember(0, source.raw.length, target, { start: 0, end: target.raw.length });
-  const items = reviewCandidates(source, { fonts: true, edits: false, text: true, targets: [target], connections: [connection] });
+  const items = reviewCandidates(source, { fonts: true, text: true, targets: [target], connections: [connection] });
   assert.equal(items[0].font, undefined);
   assert.equal(items[1].font.italic, false);
   assert.equal(items[0].reviewStart ?? items[0].sourceStart, items[1].reviewStart);

@@ -15,9 +15,10 @@ for (const name of cases.keys()) {
   for (let i = -3; i < iterations; i++) {
     const start = performance.now();
     const shared = source.getDifferences();
-    const review = locator.cacheReview({ index: source, shared });
+    const review = locator.completeReview();
     if (i >= 0) samples.push(performance.now() - start);
     assert.equal(shared === prepared, true, name + ' lost its prepared review');
+    assert.equal(review.items === items, true, name + ' rebuilt the review queue');
     assert.deepEqual(signature(review.items), expected, name);
   }
   checkSelection(run, name);

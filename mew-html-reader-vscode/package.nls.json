@@ -1,6 +1,7 @@
 {
+  "mewReader.openPdf": "View PDF",
   "mewReader.openFloatingBar": "MEW Reader: Open Tag Bar in New Window",
-  "mewReader.toggle.pdf-selection-sync": "MEW Reader: Toggle PDF and Source Selection Sync",
+  "mewReader.toggle.pdf-selection-sync": "MEW Reader: Toggle PDF Proofreading",
   "mewReader.toggle.pdf-ocr": "MEW Reader: Toggle PDF Text Review",
   "mewReader.toggle.pdf-font": "MEW Reader: Toggle PDF Italic Review",
   "mewReader.toggle.pdf-bold": "MEW Reader: Toggle PDF Bold Review",

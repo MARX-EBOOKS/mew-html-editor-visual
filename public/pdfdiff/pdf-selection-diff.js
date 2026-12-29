@@ -1,415 +1,423 @@
 const forwardRangeKeys = ['start', 'end', 'targetStart', 'targetEnd'];
 const reverseRangeKeys = ['targetStart', 'targetEnd', 'start', 'end'];
 // Text comparison and normalization; independent of document and review state.
-let diffComputer = null;
+const sourceEdge = part => part.start + part.html.trimEnd().length;
+const targetEdge = part => part.targetStart + part.pdf.trimEnd().length;
 const fontKeys = ['italic', 'bold'];
-const foldGlyphs = text => text.normalize('NFKC').replace(/ſ/g, 's').replace(/ß/g, 'ss').replace(/ẞ/g, 'SS')
+const foldGlyphs = text => /^[\x00-\x7f]*$/.test(text) ? text : text.normalize('NFC').replace(/ſ/g, 's')
   .replace(/[‘’‚]/g, "'").replace(/[“”„]/g, '"');
-const significantText = text => foldGlyphs(text).replace(/[\s\-\u00ad\u2010\u2011]/g, '');
+const ignored = /[\s\-\u00ad\u2010\u2011]/g;
+const significantText = text => foldGlyphs(text).replace(ignored, '');
 // An aligned interval: text, coordinates and discrepancy metadata travel together.
 class diffIndex {
   missing = false;
-  constructor(html, pdf, start = 0, targetStart = 0, changed = html !== pdf, previous) {
-    if (!arguments.length) return;
-    if (previous) Object.assign(this, previous);
+  parts = [];
+  distance = 0;
+  constructor(html, pdf, start = 0, targetStart = 0, changed = html !== pdf) {
     this.html = html; this.pdf = pdf; this.changed = changed;
     this.start = start; this.end = start + html.length;
     this.targetStart = targetStart; this.targetEnd = targetStart + pdf.length;
   }
-  static review(value, missing = value.missing) {
-    if (value instanceof diffIndex && value.missing === missing) return value;
-    const { html, pdf, source, target } = value;
-    const diff = missing ? new diffIndex(html, pdf).markMissing() : textDiff(html, pdf, true);
-    return Object.assign(diff, { source, target });
+  static words(html, pdf, into = new diffIndex(html, pdf)) {
+    const tokens = text => text.match(/(?:[\p{L}\p{M}]+|\p{N}+|\S)\s*|\s+/gu) || [];
+    if (html === pdf) { into.appendPart(html); return into; }
+    return localTextDiff(tokens(html), tokens(pdf), true, 1024, false, into);
   }
-  get reviewParts() {
-    // Missing ranges use document offsets. Rows use offsets within the comparison.
-    return this.missing ? [{ html: this.html, pdf: this.pdf, start: 0, end: this.html.length }] : this.parts;
+  // Refine an existing word path or build the character path directly.
+  align(budget = 128, confirmed = false, layout = false) {
+    const { html, pdf } = this, wordwise = this.parts.length > 0;
+    if (wordwise) this.refine();
+    else localTextDiff(html, pdf, true, budget, true, this);
+    const { parts } = this;
+    // Independent word edits do not share a character-search budget.
+    if (wordwise && confirmed && (layout || this.distance > 128)) {
+      const last = parts.at(-1), end = pdf.trimEnd().length;
+      if (layout && last?.changed && !last.html && parts.length > 2 && /^\s\p{L}{1,2}$/u.test(parts.at(-2).html)) return null;
+      const local = parts.every(p => !p.changed || Math.max(p.html.length, p.pdf.length) <= 2 ||
+        Math.max(significantText(p.html).length, significantText(p.pdf).length) <= 2 ||
+        layout && !p.html && p.end < html.length && !/\s/u.test(p.pdf) && /\S/u.test(html[p.start - 1] || '') ||
+        layout && end && !p.pdf && (!p.targetStart || p.targetEnd >= end));
+      if (local) return this;
+      if (layout) return null;
+    }
+    if (this.distance > Math.min(budget, 128)) {
+      const [first, gap, last] = parts;
+      if (!confirmed && budget !== Infinity || parts.length !== 3 || first.changed || last.changed || gap.html && gap.pdf) return null;
+      this.distance = gap.html.length + gap.pdf.length;
+      return this;
+    }
+    if (confirmed) return this;
+    const shared = parts.reduce((n, part) => n + (part.changed ? 0 : significantText(part.html).length), 0);
+    return shared > (budget === Infinity ? 0 : this.distance) ? this : null;
   }
+  // Reuse the aligned path, including normalized-only changes between review candidates.
+  selection(source, target, items, missing = false) {
+    const { html, pdf } = this;
+    this.source = source; this.target = target; this.missing = missing;
+    if (missing) {
+      for (const item of items) {
+        this.cut(Math.max(0, item.sourceStart - source.start), 0, false);
+        this.cut(Math.min(html.length, item.sourceEnd - source.start), 0, !item.missing);
+        if (this.parts.length) this.parts.at(-1).candidateId = item.id;
+      }
+      this.cut(html.length, 0, false);
+      return this;
+    }
+    const pair = source.index.pairs.find(p => p.start <= source.start && p.end >= source.end
+      && (!target || p.target === target.index));
+    if (pair) {
+      const a = source.start - pair.start, b = source.end - pair.start;
+      const x = (target?.start ?? pair.mapRange(source.start, source.end)?.start) - pair.targetStart;
+      if (pair.pdf.slice(x, x + pdf.length) === pdf) {
+        for (let i = lowerBound(pair.parts, a, p => p.end); i < pair.parts.length; i++) {
+          const p = pair.parts[i];
+          if (p.end > b || p.end === b && p.targetEnd > x + pdf.length) break;
+          this.cut(p.end - a, Math.min(pdf.length, Math.max(0, p.targetEnd - x)));
+        }
+      }
+    }
+    if (!this.parts.length) for (const { start, end, raw } of items) {
+      const last = this.parts.at(-1);
+      const at = start + (last ? last.targetEnd - last.end : 0);
+      if (at + raw.length > pdf.length) break;
+      this.cut(start, at);
+      this.cut(end, at + raw.length);
+    }
+    this.cut(html.length, pdf.length);
+    return this;
+  }
+  static inconsistent({ changed, html, pdf }) {
+    return changed && significantText(html) !== significantText(pdf);
+  }
+  #changes;
   get reviewRanges() {
-    const value = this.missing ? [] : this.parts.filter(part => part.inconsistent);
-    Object.defineProperty(this, 'reviewRanges', { value });
-    return value;
+    if (this.#changes) return this.#changes;
+    const value = [], word = /[\p{L}\p{N}]/u, first = this.pdf.search(word), end = this.pdf.trimEnd().length;
+    const inside = at => /\p{L}{2}|\p{N}{2}/u.test(this.html.slice(at - 1, at + 1));
+    for (let part of this.parts) {
+      const last = value.at(-1), joins = last?.start === part.start;
+      // Preserve the separator after a word inserted before another word.
+      const space = joins && !part.html && /^[ \t]+$/u.test(part.pdf) && /\p{L}$/u.test(last.pdf) && /\p{L}/u.test(this.html[part.start] || '');
+      if (!space && !diffIndex.inconsistent(part)) continue;
+      if (joins) {
+        value.pop();
+        part = { ...part, pdf: this.pdf.slice(last.targetStart, part.targetEnd), targetStart: last.targetStart };
+      }
+      const { html, pdf, targetStart, targetEnd } = part;
+      const edge = first < 0 || targetStart <= first || targetEnd >= end;
+      const noise = pdf.trim() && !word.test(pdf) && /\p{L}\s+\p{L}/u.test(html);
+      if (!end || noise || edge && !pdf.trim() && word.test(html) && !inside(part.start) && !inside(part.end)) {
+        const at = this.targetStart + (noise ? targetStart : Math.min(targetStart, end));
+        const omission = new diffIndex(html, '', this.start + part.start, at).markMissing(!!targetStart && targetEnd >= end);
+        if (noise) omission.anchor = { start: at, end: at + pdf.length };
+        part = { ...part, omission };
+      }
+      value.push(part);
+    }
+    return this.#changes = value;
+  }
+  cut(end, targetEnd, changed) {
+    const last = this.parts.at(-1), start = last?.end ?? 0, targetStart = last?.targetEnd ?? 0;
+    if (start === end && targetStart === targetEnd) return;
+    const html = this.html.slice(start, end), pdf = this.pdf.slice(targetStart, targetEnd);
+    // A collapsed whitespace run can still have a shared prefix and suffix in a raw selection.
+    if (this.source && changed === undefined && html !== pdf && html && pdf && !html.trim() && !pdf.trim()) {
+      const { start: prefix, oldEnd, newEnd } = changedRange(html, pdf);
+      this.cut(start + prefix, targetStart + prefix, false);
+      this.cut(start + oldEnd, targetStart + newEnd, true);
+      return this.cut(end, targetEnd, false);
+    }
+    // Prefer the exact separator over a normalized space between two insertions.
+    if (!html && last?.changed && last.html && !last.html.trim() && pdf.endsWith(last.html)) {
+      const before = this.parts.at(-2);
+      if (before?.html === '') {
+        before.targetEnd = last.targetStart = targetEnd - last.html.length;
+        before.pdf = this.pdf.slice(before.targetStart, before.targetEnd);
+        last.pdf = last.html; last.targetEnd = targetEnd; last.changed = false;
+        return;
+      }
+    }
+    this.parts.push({ start, end, targetStart, targetEnd, html, pdf, changed: changed ?? html !== pdf });
+  }
+  // Convert this path to the original UTF-16 coordinates before publishing it.
+  project(html, pdf, start, targetStart, left, right) {
+    this.start = start; this.end = start + html.length;
+    this.targetStart = targetStart; this.targetEnd = targetStart + pdf.length;
+    if (html === this.html && pdf === this.pdf) return this;
+    this.html = html; this.pdf = pdf; this.changed = html !== pdf;
+    const path = this.parts;
+    this.parts = []; this.#changes = undefined;
+    let delta = 0;
+    // Never split an expanded glyph, even across a change boundary.
+    const boundary = (i, j, x, y) => {
+      if (left.starts[i] < left.ends[i - 1] || right.starts[j] < right.ends[j - 1]) return;
+      this.cut(x, y);
+      delta = x - y;
+    };
+    if (this.changed) for (const span of path) {
+      const { start: l, targetStart: r, end, targetEnd } = span;
+      const h = (left.starts[l] ?? this.end) - start, p = (right.starts[r] ?? this.targetEnd) - targetStart;
+      boundary(l, r, h, p);
+      for (let i = l, j = r; !span.changed && i < end; i++, j++) {
+        const x = left.starts[i] - start, y = right.starts[j] - targetStart;
+        if (x - y === delta && html[x] === pdf[y] && left.ends[i] - left.starts[i] === right.ends[j] - right.starts[j]) continue;
+        if (i > l) boundary(i, j, left.ends[i - 1] - start, right.ends[j - 1] - targetStart);
+        boundary(i, j, x, y);
+        boundary(i + 1, j + 1, left.ends[i] - start, right.ends[j] - targetStart);
+      }
+      boundary(end, targetEnd, end === l ? h : left.ends[end - 1] - start, targetEnd === r ? p : right.ends[targetEnd - 1] - targetStart);
+    }
+    this.cut(html.length, pdf.length);
+    return this;
   }
   markMissing(endBias) {
-    this.missing = true;
+    this.missing = true; this.#changes = [];
     this.anchor = endBias == null ? null : { start: this.targetStart, end: this.targetStart, endBias };
     return this;
   }
-  get inconsistent() { return this.changed && significantText(this.html) !== significantText(this.pdf); }
-  get sourceEdge() { return this.start + this.html.trimEnd().length; }
-  get targetEdge() { return this.targetStart + this.pdf.trimEnd().length; }
-  append(html, pdf, end = this.end + html.length, targetEnd = this.targetEnd + pdf.length) {
-    this.html += html; this.pdf += pdf;
-    this.end = end; this.targetEnd = targetEnd;
-  }
   refine() {
     const parts = this.parts;
-    this.distance = 0; this.parts = [];
+    this.distance = 0; this.parts = []; this.#changes = undefined;
     let a = 0, b = 0;
     for (let i = 0; i <= parts.length; i++) {
-      const span = parts[i];
-      // Keep punctuation with its surrounding words and leave trailing spaces for the next match.
-      if (span && !/[\p{L}\p{N}]/u.test((span.changed ? parts[i + 1] : span)?.html || '')) continue;
-      const html = this.html.slice(a, span?.changed ? span.sourceEdge : span?.end);
-      const pdf = this.pdf.slice(b, span?.changed ? span.targetEdge : span?.targetEnd);
+      const span = parts[i], anchor = span?.changed ? parts[i + 1] : span;
+      // An insertion may share its first punctuation with the next token.
+      if (span?.changed && !span.html && (a < span.start && span.pdf.endsWith(parts[i - 1].html) || span.pdf[0] === anchor?.html[0])) continue;
+      // A number attached to a word on only one side cannot pin the character path.
+      if (span && !/[\p{L}\p{N}]/u.test(anchor?.html || '')) continue;
+      if (anchor && /^\p{N}+\s*$/u.test(anchor.html) && /\p{L}/u.test(this.html[anchor.start - 1] || '')
+        !== /\p{L}/u.test(this.pdf[anchor.targetStart - 1] || '')) continue;
+      const html = this.html.slice(a, span?.changed ? sourceEdge(span) : span?.end);
+      const pdf = this.pdf.slice(b, span?.changed ? targetEdge(span) : span?.targetEnd);
       a += html.length; b += pdf.length;
-      if (html === pdf) this.appendPart(html, pdf, false);
-      else {
-        const result = localTextDiff(html, pdf, true, 128);
-        this.distance += result.distance;
-        for (const part of result.parts) this.appendPart(part.html, part.pdf, part.changed);
-      }
+      if (html === pdf) this.appendPart(html);
+      else localTextDiff(html, pdf, true, 128, true, this, true);
     }
     return this;
   }
-  appendPart(html, pdf, changed) {
+  appendPart(html, pdf = html, changed = false, joinSpaces = false) {
     const last = this.parts.at(-1), previous = this.parts.at(-2);
     const blank = (html, pdf) => (html || pdf) && !html.trim() && !pdf.trim();
     const lettered = /[\p{L}\p{N}]/u;
-    const separate = changed && last?.changed && (blank(last.html, last.pdf) && lettered.test(html + pdf)
+    const separate = !joinSpaces && changed && last?.changed && (blank(last.html, last.pdf) && lettered.test(html + pdf)
       || blank(html, pdf) && lettered.test(last.html + last.pdf));
     if (changed && !pdf && last?.changed === false && previous?.changed && !previous.pdf && /^[\p{L}\p{N}]+$/u.test(last.html) && html.endsWith(last.html)) {
-      previous.append(last.html + html.slice(0, -last.html.length), '');
+      previous.end += html.length; previous.html = this.html.slice(previous.start, previous.end);
       last.start += html.length; last.end += html.length;
-    } else if (last?.changed === changed && !separate) last.append(html, pdf);
-    else if (html || pdf) this.parts.push(new diffIndex(html, pdf, last?.end, last?.targetEnd, changed));
+    } else if (last?.changed === changed && !separate) {
+      last.html += html; last.pdf += pdf;
+      last.end += html.length; last.targetEnd += pdf.length;
+    } else this.cut((last?.end ?? 0) + html.length, (last?.targetEnd ?? 0) + pdf.length, changed);
   }
-  between(index, start, end, target, targetStart, targetEnd) {
-    Object.defineProperties(this, {
-      index: { value: index, configurable: true }, target: { value: target, configurable: true }
-    });
-    this.start = start; this.end = end;
-    this.targetStart = targetStart; this.targetEnd = targetEnd;
-    this.html = index.raw.slice(start, end);
-    this.pdf = target.raw.slice(targetStart, targetEnd);
-    this.changed = this.html !== this.pdf;
-    return this;
-  }
-  copy(index, delta, reverse = false) {
-    const copy = Object.assign(new diffIndex(), this);
-    return reverse
-      ? copy.between(this.index, this.start, this.end, index, this.targetStart + delta, this.targetEnd + delta)
-      : copy.between(index, this.start + delta, this.end + delta, this.target, this.targetStart, this.targetEnd);
-  }
-}
-
-function mapDiffRange(diff, a, b, reverse = false, marked = false) {
-  const ranges = diff.parts, [begin, stop, mappedBegin, mappedEnd] = reverse ? reverseRangeKeys : forwardRangeKeys;
-  let low = lowerBound(ranges, a, span => span[stop]), high = lowerBound(ranges, b + 1, span => span[begin]) - 1;
-  const touches = span => {
-    const left = span[begin], right = span[stop];
-    if (a === b) return span.changed && (left === right || marked && !(reverse ? span.pdf : span.html).trim());
-    return left === right && significantText(reverse ? span.html : span.pdf) || (right > a && left < b);
-  };
-  while (low <= high && !touches(ranges[low])) low++;
-  while (low <= high && !touches(ranges[high])) high--;
-  if (low > high) return null;
-  const left = ranges[low], right = ranges[high];
-  return { start: left[mappedBegin] + (left.changed ? 0 : Math.max(0, a - left[begin])),
-    end: right.changed ? right[mappedEnd] : right[mappedBegin] + Math.min(b, right[stop]) - right[begin] };
-}
-
-function textDiff(left, right, details = false, limit = Infinity, condense = false) {
-  // A bounded match cannot span more extra characters than its edit limit.
-  if (left === right || Number.isFinite(limit) && Math.abs(left.length - right.length) > limit && Math.abs(Array.from(left).length - Array.from(right).length) > limit) {
-    const distance = left === right ? 0 : limit + 1;
-    if (!details) return { distance, parts: undefined };
-    const diff = new diffIndex(left, right);
-    diff.distance = distance;
-    diff.parts = left || right ? [new diffIndex(left, right)] : [];
-    return diff;
-  }
-  // Connections condense word runs before the same character refinement used by selections.
-  if (condense || !diffComputer || !details && Number.isFinite(limit))
-    return localTextDiff(left, right, details, condense ? limit : details ? Math.min(limit, 128) : limit);
-  const fallback = details ? localTextDiff(left, right, true, 128) : null;
-  if (fallback?.distance <= 128) return fallback;
-  try {
-    const linesA = left.split("\n"), linesB = right.split("\n");
-    const alignment = diffComputer.computeDiff(linesA, linesB, {
-      ignoreTrimWhitespace: false, maxComputationTimeMs: 1000,
-      computeMoves: false, extendToSubwords: false
-    });
-    if (alignment.hitTimeout) throw new Error("Monaco diff timed out");
-    const offsets = lines => {
-      const starts = [0];
-      for (let i = 0; i < lines.length - 1; i++) starts.push(starts[i] + lines[i].length + 1);
-      return range => [starts[range.startLineNumber - 1] + range.startColumn - 1,
-        starts[range.endLineNumber - 1] + range.endColumn - 1];
-    };
-    const offsetA = offsets(linesA), offsetB = offsets(linesB);
-    const diff = details ? new diffIndex(left, right) : {};
-    diff.distance = 0;
-    diff.parts = details ? [] : undefined;
-    let a = 0, b = 0;
-    for (const change of alignment.changes) {
-      if (!change.innerChanges?.length) throw new Error("Missing Monaco character ranges");
-      for (const { originalRange: x, modifiedRange: y } of change.innerChanges) {
-        const [startA, endA] = offsetA(x), [startB, endB] = offsetB(y);
-        if (![startA, endA, startB, endB].every(Number.isInteger) || startA < a || startB < b
-          || endA < startA || endB < startB || endA > left.length || endB > right.length
-          || left.slice(a, startA) !== right.slice(b, startB)) throw new Error("Invalid Monaco ranges");
-        const html = left.slice(startA, endA), pdf = right.slice(startB, endB);
-        // Refine each hunk even when the whole passage exceeds the edit budget.
-        const refined = details ? localTextDiff(html, pdf, true, 128) : null;
-        diff.distance += refined?.distance <= 128 ? refined.distance : Math.max([...html].length, [...pdf].length);
-        if (details) {
-          diff.appendPart(left.slice(a, startA), right.slice(b, startB), false);
-          for (const part of refined.parts) diff.appendPart(part.html, part.pdf, part.changed);
-        }
-        a = endA; b = endB;
-      }
+  mapRange(start, end, reverse, marked) {
+    const [begin, stop, mappedBegin, mappedEnd] = reverse ? reverseRangeKeys : forwardRangeKeys;
+    const a = start - this[begin], b = end - this[begin], base = this[mappedBegin], ranges = this.parts;
+    if (!reverse && (marked || a === b)) {
+      const changes = this.reviewRanges, part = changes[lowerBound(changes, a, span => span.start)];
+      if (part?.start === a && part.end === b) return { start: base + part.targetStart, end: base + part.targetEnd };
     }
-    if (left.slice(a) !== right.slice(b)) throw new Error("Incomplete Monaco ranges");
-    if (details) diff.appendPart(left.slice(a), right.slice(b), false);
-    return diff;
-  } catch { /* Retry Monaco on the next comparison. */ }
-  return fallback && limit >= 128 ? fallback : localTextDiff(left, right, details, limit);
+    let low = lowerBound(ranges, a, span => span[stop]), high = lowerBound(ranges, b + 1, span => span[begin]) - 1;
+    const touches = span => {
+      const empty = span[begin] === span[stop];
+      if (a === b) return span.changed && (empty || marked && !(reverse ? span.pdf : span.html).trim());
+      return span[stop] > a && span[begin] < b || empty && significantText(reverse ? span.html : span.pdf);
+    };
+    while (low <= high && !touches(ranges[low])) low++;
+    while (low <= high && !touches(ranges[high])) high--;
+    if (low > high) return null;
+    const left = ranges[low], right = ranges[high];
+    return { start: base + left[mappedBegin] + (left.changed ? 0 : Math.max(0, a - left[begin])),
+      end: base + (right.changed ? right[mappedEnd] : right[mappedBegin] + Math.min(b, right[stop]) - right[begin]) };
+  }
+}
+
+function textDiff(left, right, details = false, limit = Infinity) {
+  const result = localTextDiff(left, right, details, details ? Math.min(limit, 128) : limit);
+  return details && result.distance > 128 && limit === Infinity ? diffIndex.words(left, right).refine() : result;
 }
 const mixedWhitespace = (left, right) => !!left && !!right
   && /\s/u.test(left) !== /\s/u.test(right) && /[\p{L}\p{N}]/u.test(left + right);
+const units = text => typeof text === 'string' && /[\uD800-\uDBFF]/.test(text) ? [...text] : text;
+const joined = text => typeof text === 'string' ? text : text.join('');
 // Detailed unbounded text uses word alignment; bounded/token checks use the edit wavefront.
-function localTextDiff(left, right, details = false, limit = Infinity, equal = (a, b) => a === b, substitutions = true) {
-  const source = left, target = right;
-  const wordwise = details && typeof left === 'string' && !Number.isFinite(limit);
-  if (wordwise) {
-    const words = text => text.match(/[\p{L}\p{N}]+(?:[-\u2010\u2011][\p{L}\p{N}]+)*\s*|[^\s]\s*|\s+/gu) || [];
-    left = words(left); right = words(right); limit = 1024;
-    equal = (a, b) => a.trimEnd() === b.trimEnd() || /^[.,\s]+$/u.test(a + b)
-      || /^\d+\s*$/u.test(a) && /^\d+\s*$/u.test(b);
-  }
-  const originalA = Array.isArray(left) ? left : [...left], originalB = Array.isArray(right) ? right : [...right];
-  const { start, oldEnd: endA, newEnd: endB } = changedRange(originalA, originalB, equal);
+function localTextDiff(left, right, details = false, limit = Infinity, substitutions = true, into, refining = false) {
+  if (!details && left === right) return { distance: 0 };
+  if (details && typeof left === 'string' && !Number.isFinite(limit)) return diffIndex.words(left, right, into).refine();
+  const originalA = units(left), originalB = units(right);
+  const { start, oldEnd: endA, newEnd: endB } = changedRange(originalA, originalB);
+  // Keep BMP strings intact. Only surrogate pairs require code point arrays.
   const a = originalA.slice(start, endA), b = originalB.slice(start, endB), n = a.length, m = b.length;
-  const bound = Math.min(limit, details && typeof left === 'string' ? 128 : Infinity, Math.max(n, m));
-  let previous = new Int32Array([0]), distance = Math.abs(n - m) > bound ? bound + 1 : 0;
-  const waves = details ? [{ row: previous, trace: null }] : null;
-  for (; distance < bound && previous[n - m + distance] !== n; ) {
-    const score = ++distance, row = new Int32Array(2 * score + 1).fill(-1);
-    const trace = details ? new Uint8Array(row.length) : null;
-    // A viable diagonal must still reach n - m within the remaining edit budget.
-    const remaining = bound - score, last = Math.min(score, n, n - m + remaining);
-    for (let k = substitutions ? Math.max(-score, -m, n - m - remaining) : -score; k <= last; k += substitutions ? 1 : 2) {
-      // On this diagonal y = x - k, so one stopping point covers both sequence bounds.
-      const at = k + score - 1, end = k < n - m ? m + k : n;
+  let direct = (!n || !m) && (!substitutions || !/\s/u.test(joined(n ? a : b)));
+  if (!substitutions && n && m && Math.abs(n - m) <= limit) {
+    // Any common subsequence bounds the insertion/deletion cost, even when it is not optimal.
+    const positions = Map.groupBy((typeof b === 'string' ? Array(m) : b).keys(), i => b[i]);
+    let at = 0, cost = n + m;
+    for (const word of a) {
+      const hits = positions.get(word);
+      if (!hits) continue;
+      const next = hits[lowerBound(hits, at)];
+      if (next !== undefined) { at = next + 1; cost -= 2; }
+    }
+    direct = cost === n + m;
+    limit = Math.min(limit, cost);
+  }
+  const bound = Math.min(limit, details && typeof left === 'string' ? 128 : Infinity, n + m);
+  // A pure gap or impossible length needs no search. Keep the same distance cap.
+  const budget = direct || Math.abs(n - m) > bound ? 0 : bound;
+  const origin = budget + 1, goal = origin + n - m, step = substitutions ? 1 : 2;
+  let previous = new Int32Array(2 * budget + 3).fill(-1), row = previous.slice();
+  previous[origin] = 0;
+  const waves = details ? [] : null;
+  let distance = 0;
+  while (distance < budget && previous[goal] !== n) {
+    const score = ++distance, remaining = bound - score;
+    // Keep only diagonals that can still reach the goal, with one sentinel on each side.
+    const first = Math.max(-score, -m, n - m - remaining), last = Math.min(score, n, n - m + remaining);
+    const begin = first + (substitutions ? 0 : (first + score) & 1);
+    row.fill(-1, origin + first - 1, origin + last + 2);
+    const trace = details ? new Int32Array(Math.ceil((last - begin + 1) / step)) : null;
+    if (trace) waves.push({ begin, trace });
+    for (let k = begin; k <= last; k += step) {
+      const at = origin + k, end = k < n - m ? m + k : n;
       const replace = previous[at], remove = previous[at - 1], insert = previous[at + 1];
-      // At equal cost, retain the insertion/deletion path and its exact character matches.
       let x = remove >= 0 && remove < n ? remove + 1 : -1, move = 1;
       if (insert >= 0 && insert >= x && insert <= end) { x = insert; move = 2; }
       if (substitutions && replace >= 0 && replace >= x && replace < end
         && !mixedWhitespace(a[replace], b[replace - k])) { x = replace + 1; move = 0; }
       if (x < 0) continue;
-      while (x < end && equal(a[x], b[x - k])) x++;
-      row[k + score] = x;
-      if (trace) trace[k + score] = move;
+      // Store the edit endpoint and move together. Equal runs need no traceback storage.
+      if (trace) trace[(k - begin) / step] = x * 3 + move;
+      while (x < end && a[x] === b[x - k]) x++;
+      row[at] = x;
     }
-    previous = row;
-    if (details) waves.push({ row, trace });
+    [previous, row] = [row, previous];
   }
-  const failed = distance > bound || previous[n - m + distance] !== n;
-  if (failed) distance = bound + 1;
+  const unmatched = previous[goal] !== n;
+  if (unmatched) distance = Math.min(bound + 1, n + m);
   if (!details) return { distance };
-  const diff = new diffIndex(typeof source === 'string' ? source : originalA.join(''), typeof target === 'string' ? target : originalB.join(''));
-  diff.parts = [];
-  diff.appendPart(originalA.slice(0, start).join(''), originalB.slice(0, start).join(''), false);
-  diff.distance = distance;
-  if (failed) diff.appendPart(a.join(''), b.join(''), true);
-  else {
+  const diff = into ?? new diffIndex(joined(left), joined(right));
+  const { end: from = 0, targetEnd: at = 0 } = diff.parts.at(-1) ?? {};
+  if (start) diff.appendPart(joined(originalA.slice(0, start)));
+  diff.distance += distance;
+  // Prefer adjacent swaps to an equally cheap insertion and deletion.
+  let swaps = 0;
+  if (!unmatched && substitutions && n === m) for (let i = 0; i < n; i++) {
+    if (a[i] === b[i]) continue;
+    if (a[i] === b[i - 1] && a[i - 1] === b[i] || a[i] === b[i + 1] && a[i + 1] === b[i]) swaps++;
+    else { swaps = -1; break; }
+  }
+  if (unmatched) diff.appendPart(joined(a), joined(b), true);
+  else if (swaps === distance) {
+    for (let i = 0; i < n; i++) diff.appendPart(a[i], b[i], a[i] !== b[i]);
+  } else {
     const reversed = [];
     let x = n, k = n - m;
     for (let score = distance; score > 0; score--) {
-      const move = waves[score].trace[k + score], previousK = k + (move === 1 ? -1 : move === 2 ? 1 : 0);
-      const previousX = waves[score - 1].row[previousK + score - 1], previousY = previousX - previousK;
-      const fromX = previousX + (move !== 2), fromY = previousY + (move !== 1);
-      if (x > fromX) reversed.push({ html: a.slice(fromX, x).join(''), pdf: b.slice(fromY, x - k).join(''), changed: false });
+      const { begin, trace } = waves[score - 1], edit = trace[(k - begin) / step];
+      const move = edit % 3, fromX = Math.floor(edit / 3), fromY = fromX - k;
+      const previousX = fromX - (move !== 2), previousY = fromY - (move !== 1);
+      if (x > fromX) reversed.push({ html: joined(a.slice(fromX, x)), changed: false });
       reversed.push({ html: move === 2 ? '' : a[previousX], pdf: move === 1 ? '' : b[previousY], changed: true });
-      x = previousX; k = previousK;
+      x = previousX; k = previousX - previousY;
     }
-    for (const part of reversed.reverse()) diff.appendPart(part.html, part.pdf, part.changed);
-  }
-  diff.appendPart(originalA.slice(endA).join(''), originalB.slice(endB).join(''), false);
-  return wordwise ? diff.refine() : diff;
-}
-function changedRange(before, after, equal = (a, b) => a === b) {
-  let start = 0, oldEnd = before.length, newEnd = after.length;
-  while (start < oldEnd && start < newEnd && equal(before[start], after[start])) start++;
-  while (oldEnd > start && newEnd > start && equal(before[oldEnd - 1], after[newEnd - 1])) { oldEnd--; newEnd--; }
-  return { start, oldEnd, newEnd };
-}
-function normalized(raw, result = { text: "", starts: [], ends: [] }, base = 0, foldCase = true) {
-  const units = [], { starts, ends } = result;
-  const last = result.text.at(-1);
-  const emit = (value, start, end) => {
-    for (const unit of foldCase ? value.toLowerCase() : value) {
-      if (unit === ' ' && (units.at(-1) ?? last) === ' ') { ends[ends.length - 1] = end; continue; }
-      units.push(unit);
-      for (let i = 0; i < unit.length; i++) { starts.push(start); ends.push(end); }
+    for (let i = reversed.length - 1; i >= 0; i--) {
+      const part = reversed[i], last = diff.parts.at(-1);
+      // Keep spaces inside a refined replacement, apart from its leading padding.
+      const inside = refining && last?.end > from && last.targetEnd > at && (last.html || reversed[i - 1]?.changed);
+      const padding = part.pdf === ' ' && !part.html && last?.changed && reversed[i - 1]?.changed &&
+        (!significantText(last.pdf) && last.pdf || reversed[i - 1].html === '' &&
+          /\s/u.test(diff.html[last.start - 1] || '') && /\s/u.test(diff.html[last.end] || ''));
+      diff.appendPart(part.html, part.pdf, part.changed, !substitutions || inside || padding ||
+        part.html === ' ' && !part.pdf && reversed[i + 1]?.changed && reversed[i - 1]?.changed);
     }
-  };
-  for (const match of raw.matchAll(/((?<=[\p{L}\p{N}])[-\u2010\u2011]\s*\n\s*(?=[\p{L}\p{N}]))|((?<![A-Za-z0-9])(?:[A-Za-z0-9][^\S\r\n]+){2,}[A-Za-z0-9](?![A-Za-z0-9]))|([a-zA-Z0-9]+)|(\s+)|(\.(?:\s*\.){2,})|[\s\S]/gu)) {
-    const char = match[0], start = base + match.index, end = start + char.length;
-    if (match[1] || char === '\u00ad') continue;
-    if (match[2] || match[3]) {
-      let after = start, last = '';
-      for (let i = 0; i < char.length; i++) {
-        const glyph = char[i], at = start + i;
-        if (match[2] && /\s/u.test(glyph)) continue;
-        if (at > after && /[a-z]/.test(last) && /[A-Z]/.test(glyph)) emit(' ', after, at);
-        emit(glyph, at, at + 1);
-        after = at + 1; last = glyph;
-      }
-    } else emit(match[4] ? ' ' : match[5] ? char.replace(/\s/g, '') : foldGlyphs(char).replace(/\s/g, ' '), start, end);
   }
-  result.text += units.join("");
-  return result;
+  diff.appendPart(joined(originalA.slice(endA)));
+  return diff;
+}
+function changedRange(before, after) {
+  const start = commonRun(before, after, 0, 0, 1);
+  const tail = commonRun(before, after, before.length, after.length, -1, Math.min(before.length, after.length) - start);
+  return { start, oldEnd: before.length - tail, newEnd: after.length - tail };
+}
+function normalized(raw, base = 0) {
+  const units = [], starts = [], ends = [];
+  // Keep base characters with their combining marks. ASCII runs have one offset per unit.
+  const tokens = /((?<=[\p{L}\p{N}])[-\u2010\u2011]\s*\n\s*(?=[\p{L}\p{N}])|\u00ad)|([A-Za-z0-9]+)(?!\p{M})|(\s+)|[\s\S]\p{M}*/gu;
+  for (let match; (match = tokens.exec(raw));) {
+    const [rawToken, skip, ascii, space] = match, start = base + match.index, end = start + rawToken.length;
+    if (skip) continue;
+    if (space && units.at(-1) === ' ') {
+      if (base !== null) ends[ends.length - 1] = end;
+      continue;
+    }
+    const value = space ? ' ' : (ascii || foldGlyphs(rawToken)).toLowerCase();
+    units.push(value);
+    if (base !== null) for (let i = 0; i < value.length; i++) {
+      starts.push(ascii ? start + i : start);
+      ends.push(ascii ? start + i + 1 : end);
+    }
+  }
+  const text = units.join('');
+  return base === null ? text.trim() : { text, starts, ends };
+}
+function compact(view) {
+  const text = view.text.replace(ignored, ''), starts = [], ends = [];
+  if (text.length === view.text.length) return view;
+  for (let i = 0; i < view.text.length; i++) if (view.text[i] === text[starts.length]) {
+    starts.push(view.starts[i]); ends.push(view.ends[i]);
+  }
+  return { text, starts, ends };
 }
 function lowerBound(values, value, key = entry => entry) {
   let low = 0, high = values.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (key(values[mid]) < value) low = mid + 1; else high = mid;
+    if (key(values[mid], mid) < value) low = mid + 1; else high = mid;
   }
   return low;
 }
-// Text indexing, matching and confirmed HTML/PDF range alignment.
-function extendPageRange(from, to, a, x, step, exact = false, word = /^[\p{L}\p{N}\p{Pd}]{2}$/u) {
+// Count equal tokens or UTF-16 units on either side of a boundary.
+function commonRun(from, to, a, x, step, limit = step < 0 ? Math.min(a, x) : Math.min(from.length - a, to.length - x)) {
+  let n = 0;
+  if (step < 0) { a--; x--; }
+  while (n < limit && from[a] === to[x]) { n++; a += step; x += step; }
+  return n;
+}
+function extendPageRange(from, to, a, x, step, word = /^[\p{L}\p{N}\p{Pd}]{2}$/u) {
   const offset = step < 0 ? -1 : 0;
   // The first pass can also align standalone separators and cross unmatched layout spaces.
-  const separator = (text, at) => /^[-–—]$/.test(text[at]) && text[at - 1] === ' ' && text[at + 1] === ' ';
-  while (a + offset >= 0 && a + offset < from.length && x + offset >= 0 && x + offset < to.length) {
-    const left = from[a + offset], right = to[x + offset];
-    let same = left === right;
-    if (!exact && !same) {
-      const leftSeparator = separator(from, a + offset), rightSeparator = separator(to, x + offset);
-      if (leftSeparator && rightSeparator) same = true;
-      else if (leftSeparator && from[a + offset + step * 2] === right) { a += step * 2; continue; }
-      else if (rightSeparator && to[x + offset + step * 2] === left) { x += step * 2; continue; }
-    }
-    if (!same && (exact || !(left === ' ' && from[a + offset + step] === right)
-      && !(right === ' ' && to[x + offset + step] === left))) break;
-    if (same || left === ' ') a += step;
-    if (same || right === ' ') x += step;
+  const dash = ch => ch === '-' || ch === '–' || ch === '—';
+  const same = (a, b) => a === b || dash(a) && dash(b);
+  const separator = (text, at) => dash(text[at]) && text[at - 1] === ' ' && text[at + 1] === ' ';
+  for (;;) {
+    const delta = step * commonRun(from, to, a, x, step);
+    a += delta; x += delta;
+    const i = a + offset, j = x + offset, left = from[i], right = to[j];
+    if (!left || !right) break;
+    const l = separator(from, i), r = separator(to, j);
+    if (same(left, right)) { a += step; x += step; }
+    else if (l && from[i + step * 2] === right) a += step * 2;
+    else if (r && to[j + step * 2] === left) x += step * 2;
+    else if (left === ' ' && same(from[i + step], right)) a += step;
+    else if (right === ' ' && same(to[j + step], left)) x += step;
+    else break;
   }
-  if (exact || !word) return [a, x];
-  // Keep OCR errors, dotted initials and wrapped compounds inside the same confirmed word.
-  let aa = a, xx = x;
-  while (aa > 0 && aa < from.length && Math.abs(a - aa) < 32 && word.test(from.slice(aa - 1, aa + 1))) aa += step;
-  while (xx > 0 && xx < to.length && Math.abs(x - xx) < 32 && word.test(to.slice(xx - 1, xx + 1))) xx += step;
-  if ((a !== aa || x !== xx) && !/[\p{L}\p{N}\p{Pd}]/u.test(from[aa + offset] || '')
-    && !/[\p{L}\p{N}\p{Pd}]/u.test(to[xx + offset] || '')) { a = aa; x = xx; }
-  return extendPageRange(from, to, a, x, step, true);
+  if (!word) {
+    // At a layout boundary, bridge a single OCR substitution only inside a shared word.
+    const i = a + offset, j = x + offset;
+    if (from[i + step] !== to[j + step] || !/\p{L}{3}/u.test(from.slice(i - 1, i + 2))
+      || !/\p{L}{3}/u.test(to.slice(j - 1, j + 2))) return [a, x];
+    a += step; x += step;
+  } else {
+    // Keep OCR errors, dotted initials and wrapped compounds inside the same confirmed word.
+    let aa = a, xx = x;
+    while (aa > 0 && aa < from.length && Math.abs(a - aa) < 32 && word.test(from.slice(aa - 1, aa + 1))) aa += step;
+    while (xx > 0 && xx < to.length && Math.abs(x - xx) < 32 && word.test(to.slice(xx - 1, xx + 1))) xx += step;
+    if ((a !== aa || x !== xx) && !/[\p{L}\p{N}\p{Pd}]/u.test(from[aa + offset] || '')
+      && !/[\p{L}\p{N}\p{Pd}]/u.test(to[xx + offset] || '')) { a = aa; x = xx; }
+  }
+  const delta = step * commonRun(from, to, a, x, step);
+  return [a + delta, x + delta];
 }
-const ready = window.PdfSelectionOptions?.nativeEditor ? Promise.resolve() : import("/monaco/esm/vs/editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js")
-    .then(({ DefaultLinesDiffComputer }) => diffComputer = new DefaultLinesDiffComputer())
-    .catch(() => null);
-
-const anchorBlocks = new WeakMap();
-function* matchPositions(needle, haystack, anchors) {
-  const { text } = haystack;
-  if (!anchors || text.length < 65536) {
-    for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) yield at;
-    return;
-  }
-  // Index aligned 8-character blocks so short anchors also avoid full-volume rescans.
-  let blocks = anchorBlocks.get(haystack);
-  if (blocks?.text !== text) anchorBlocks.set(haystack, blocks = { text,
-    positions: Map.groupBy(Array.from({ length: Math.floor(text.length / 8) }, (_, i) => i * 8), at => text.slice(at, at + 8)) });
-  for (let offset = 0; offset < 8 && offset + 8 <= needle.length; offset++) {
-    for (const position of blocks.positions.get(needle.slice(offset, offset + 8)) || []) {
-      const at = position - offset;
-      if (at >= 0 && text.startsWith(needle, at)) yield at;
-    }
-  }
-}
-function findMatches(index, queries, haystack = index.normalized, {
-  anchors = false, fuzzy = false, before = '', after = '', wholeWords = index.options?.wholeWords,
-  best = false, limit = Infinity, contextual = false, normalizedHits = false
-} = {}) {
-  const found = new Map(), word = char => !!char && /[\p{L}\p{N}_]/u.test(char);
-  let bestHit = null, bestTied = false;
-  // Keep sample offsets inside expanded glyphs (ß → ss) until anchor extension finishes.
-  const consider = (begin, end, distance) => {
-    const match = normalizedHits ? { start: begin, end }
-      : { start: haystack.starts[begin], end: end === begin ? haystack.starts[begin] : haystack.ends[end - 1] };
-    if (distance !== undefined) Object.assign(match, { approximate: true, distance });
-    const key = `${match.start}:${match.end}`;
-    if (found.has(key)) return;
-    found.set(key, match);
-    if (!best) return;
-    let score;
-    if (contextual) {
-      // Score the whole short passage around its exact anchor, allowing one OCR substitution.
-      const from = begin - before.length, to = end + after.length;
-      if (from < 0 || to > haystack.text.length || word(haystack.text[from - 1]) && word(haystack.text[from])
-        || word(haystack.text[to - 1]) && word(haystack.text[to])) return;
-      score = before.length + after.length
-        - textDiff(before + after, haystack.text.slice(from, begin) + haystack.text.slice(end, to), false, 1).distance;
-    } else {
-      const left = haystack.text.slice(Math.max(0, begin - 400), begin).trim(), right = haystack.text.slice(end, end + 400).trim();
-      let a = 0, b = 0;
-      while (a < before.length && a < left.length && before.at(-a - 1) === left.at(-a - 1)) a++;
-      while (b < after.length && b < right.length && after[b] === right[b]) b++;
-      score = a + b;
-    }
-    if (!bestHit || score > bestHit.score) { bestHit = { ...match, score }; bestTied = false; }
-    else if (score === bestHit.score) bestTied = true;
-  };
-  for (const query of queries) {
-    const needle = anchors ? query : normalized(query).text.trim();
-    if (fuzzy) {
-      const size = [...needle].length, long = needle.length > 128;
-      if (size && size < 3 || !size && (before.length < 4 || after.length < 4) || needle.length > 2048
-        || before.length + after.length < 8 || (long && (before.length < 12 || after.length < 12))) return best ? null : [];
-      const limit = !size ? 0 : long ? Math.min(32, Math.max(3, Math.floor(size * 0.05)))
-        : Math.min(3, Math.max(1, Math.floor(size * 0.2)));
-      const starts = new Set(), ends = new Set(), text = haystack.text;
-      for (const [context, left] of [[before, true], [after, false]]) {
-        if (context.length < 4) continue;
-        for (const size of long ? [24, 12] : [24, 12, 4]) {
-          const anchor = left ? context.slice(-size) : context.slice(0, size);
-          let anchored = false;
-          for (const at of matchPositions(anchor, haystack)) {
-            anchored = true;
-            let boundary = left ? at + anchor.length : at;
-            if (left) {
-              while (text[boundary] === ' ') boundary++;
-              starts.add(boundary);
-            } else {
-              while (boundary && text[boundary - 1] === ' ') boundary--;
-              if (long) ends.add(boundary);
-              else for (let delta = -limit; delta <= limit; delta++) starts.add(boundary - needle.length + delta);
-            }
-            if (starts.size > 200 || ends.size > 200) return best ? null : [];
-          }
-          if (anchored) break;
-        }
-      }
-      for (const begin of starts) for (const end of long ? ends : Array.from({ length: limit * 2 + 1 }, (_, i) => begin + needle.length - limit + i)) {
-        if (Math.abs(end - begin - needle.length) > limit
-          || begin < 0 || end > text.length || text[begin] === ' ' || text[end - 1] === ' ') continue;
-        // Never cut a normalized glyph (e.g. a ligature or a surrogate pair).
-        if ((begin && haystack.starts[begin] === haystack.starts[begin - 1]) || (end < text.length && haystack.starts[end] === haystack.starts[end - 1])) continue;
-        const distance = textDiff(needle, text.slice(begin, end), false, limit).distance;
-        if (size && !distance || distance > limit) continue;
-        consider(begin, size ? end : begin, distance);
-      }
-      continue;
-    }
-    if (!needle) continue;
-    for (const at of matchPositions(needle, haystack, anchors)) {
-      const end = at + needle.length;
-      if (wholeWords && (word(needle[0]) && /[\p{L}\p{N}_]$/u.test(haystack.text.slice(Math.max(0, at - 2), at))
-        || word([...needle].at(-1)) && /^[\p{L}\p{N}_]/u.test(haystack.text.slice(end, end + 2)))) continue;
-      consider(at, end);
-      if (found.size >= limit || anchors && !best && found.size > 1) return [...found.values()];
-    }
-  }
-  if (!best) return [...found.values()];
-  if (bestHit?.score >= (contextual ? before.length + after.length - 1 : Math.min(24, before.length + after.length)))
-    return bestTied ? null : bestHit;
-  return !fuzzy && !anchors && !contextual
-    ? findMatches(index, queries, haystack, { fuzzy: true, before, after, wholeWords, best }) : null;
-}
-window.PdfSelectionDiff = { diffIndex, fontKeys, mapDiffRange, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, findMatches, ready };
-export { diffIndex, fontKeys, mapDiffRange, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, findMatches, ready };
+window.PdfSelectionDiff = { diffIndex, sourceEdge, targetEdge, fontKeys, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, commonRun, compact };
+export { diffIndex, sourceEdge, targetEdge, fontKeys, forwardRangeKeys, reverseRangeKeys, textDiff, localTextDiff, changedRange, normalized, lowerBound, significantText, extendPageRange, commonRun, compact };

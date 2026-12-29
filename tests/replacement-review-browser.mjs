@@ -469,28 +469,29 @@ try {
       const child = await opened;
       child.on('pageerror', error => errors.push(error.message));
       await child.waitForFunction(() => window.mewWorkbench?.editor.getModel());
-      await child.waitForFunction(() => document.querySelector('input[aria-label="启用PDF 与源码选区联动"]')?.disabled === false);
+      await child.waitForFunction(() => document.querySelector('input[aria-label="启用PDF 校对"]')?.disabled === false);
       await page.evaluate(() => {
         const stage = document.createElement('div');
         stage.style.cssText = 'position:fixed;left:400px;top:60px;width:400px;height:500px;overflow:auto';
         stage.innerHTML = '<div class="pdfViewer"><div class="page" style="position:relative;height:500px"><div class="textLayer"><span style="position:absolute;left:80px;top:100px;font-size:20px">RIGHT</span></div></div></div>';
         document.body.append(stage);
-        const div = stage.querySelector('.page'), layer = div.querySelector('.textLayer');
-        window.addEventListener('pdf-selection-sources', event => {
-          const target = event.detail.targets.find(target => target.layer === layer);
-          if (target) window.splitTargetIndex = target;
-        });
+        const div = stage.querySelector('.page');
+        div.querySelector('span').setAttribute('role', 'presentation');
+        const pdfPage = { async getTextContent() {
+          return { items: [{ str: 'RIGHT', transform: [1,0,0,1,0,500], width: 50, height: 20 }] };
+        } };
         const viewer = { container: stage, viewer: stage.firstChild, currentPageNumber: 1,
-          _getVisiblePages: () => ({ views: [{ id: 1 }] }), getPageView: () => ({ div }), eventBus: { on() {}, off() {} },
-          pdfDocument: { numPages: 1, async getPage() { return { async getTextContent() {
-            return { items: [{ str: 'RIGHT', transform: [1,0,0,1,0,500], width: 50, height: 20 }] };
-          } }; } } };
+          _getVisiblePages: () => ({ views: [{ id: 1 }] }), getPageView: () => ({ div, pdfPage }), eventBus: { on() {}, off() {} },
+          pdfDocument: { numPages: 1, getPage: async () => pdfPage } };
         ReaderUI.getPdfViewer = () => viewer;
         PdfSelection.attachViewer(viewer);
       });
-      await page.waitForFunction(() => window.splitTargetIndex?.raw.includes('RIGHT'));
+      await page.waitForFunction(() => {
+        window.splitTargetIndex = PdfSelection.locator.environment.getTargets().find(target => target.layer);
+        return window.splitTargetIndex?.raw.includes('RIGHT');
+      });
       await child.evaluate(async () => {
-        const editor = mewWorkbench.editor, model = editor.getModel(), index = new PdfReviewProvider.PdfLocator().editorSourceIndex(editor.document);
+        const editor = mewWorkbench.editor, model = editor.getModel(), index = opener.PdfSelection.locator.editorSourceIndex(editor.document);
         const start = index.raw.lastIndexOf('WRONG'), target = opener.splitTargetIndex;
         const range = testEditor.document.rangeAt(index.starts[start], index.ends[start + 4]);
         editor.setSelection(range); editor.revealRangeInCenter(range);
@@ -521,7 +522,7 @@ try {
       await child.locator('.replacement-review').waitFor({ state: 'visible' });
       assert.equal(await child.locator('.replacement-review').isVisible(), true);
       await page.evaluate(() => PdfSelection.stop());
-      await child.waitForFunction(() => document.querySelector('input[aria-label="启用PDF 与源码选区联动"]')?.disabled === true);
+      await child.waitForFunction(() => document.querySelector('input[aria-label="启用PDF 校对"]')?.disabled === true);
       assert.equal(await child.locator('.replacement-review [data-apply]').isEnabled(), true, 'split-window review remains independent of the reader selection module');
       await child.evaluate(() => ReplacementReview.close());
       await child.close();

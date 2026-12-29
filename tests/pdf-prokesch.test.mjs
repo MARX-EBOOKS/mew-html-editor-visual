@@ -16,13 +16,12 @@ for (const newline of ['\r\n', '\n']) test(`ME32-018 wrapped compound shares the
   assert.ok(start >= 0);
   const pairs = index.targetConnections(target);
   const connection = pairs.find(c => c.start <= start && c.end >= end);
-  const diff = index.compare(connection);
-  assert.equal(diff.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
-  assert.equal(diff.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
-  assert.ok(!reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).some(item => item.sourceStart <= end && item.sourceEnd >= start),
+  assert.equal(connection.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
+  assert.equal(connection.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
+  assert.ok(!reviewCandidates(index, { fonts: false, text: true, targets: [target] }).some(item => item.sourceStart <= end && item.sourceEnd >= start),
     'line wrapping cannot delete kesch or insert a second kesch-');
   const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-  for (const { range } of sourceDecorations(index, reviewCandidates(index, { fonts: false, edits: false, text: true, targets: [], connections: pairs }), false, true, undefined, documentModel)) {
+  for (const { range } of sourceDecorations(index, reviewCandidates(index, { fonts: false, text: true, targets: [], connections: pairs }), documentModel)) {
     assert.ok(range.endColumn - 1 <= index.starts[start] || range.startColumn - 1 >= index.ends[end - 1]);
   }
   for (const [a, b, pdf] of [[start, end, 'Pro-\nkesch-Osten'], [start + 3, end, 'kesch-Osten'], [start + 3, start + 8, 'kesch']]) {
@@ -33,8 +32,8 @@ for (const newline of ['\r\n', '\n']) test(`ME32-018 wrapped compound shares the
     assert.equal(reverse.start, a);
     assert.equal(reverse.end, b);
   }
-  assert.ok(!api.comparisonIndex({ html: 'Prokesch-Osten', pdf: 'Pro-\nkesch-Osten' }).parts.some(part => part.inconsistent));
-  assert.ok(api.comparisonIndex({ html: 'Prokesch-Osten', pdf: 'Pro-\nkesdi-Osten' }).parts.some(part => part.inconsistent),
+  assert.ok(!api.textDiff('Prokesch-Osten', 'Pro-\nkesch-Osten', true).reviewRanges.length);
+  assert.ok(api.textDiff('Prokesch-Osten', 'Pro-\nkesdi-Osten', true).reviewRanges.length,
     'an actual OCR error remains reviewable inside a wrapped compound');
 });
 
@@ -55,7 +54,7 @@ for (const number of [188, 198]) for (const newline of ['\r\n', '\n'])
     const reverse = index.range(target, hit.start, hit.end, true);
     assert.equal(reverse.start, start);
     assert.equal(reverse.end, end);
-    const items = reviewCandidates(index, { fonts: false, edits: true, text: true, targets: [target] }).filter(item => item.sourceStart < end && item.sourceEnd >= start);
+    const items = reviewCandidates(index, { fonts: false, text: true, targets: [target] }).filter(item => item.sourceStart < end && item.sourceEnd >= start);
     if (number === 198) assert.equal(items.length, 0, 'a line-wrapped compound has no false deletion or insertion');
     else {
       assert.equal(items.length, 1);
@@ -77,11 +76,10 @@ for (const number of [188, 198]) for (const newline of ['\r\n', '\n'])
         'the OCR error at the line break remains actionable');
     }
     const connection = index.targetConnections(target).find(c => c.start <= start && c.end >= end);
-    const diff = index.compare(connection);
-    assert.equal(diff.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
-    assert.equal(diff.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
+    assert.equal(connection.parts.map(part => part.html).join(''), index.raw.slice(connection.start, connection.end));
+    assert.equal(connection.parts.map(part => part.pdf).join(''), target.raw.slice(connection.targetStart, connection.targetEnd));
     const documentModel = new FixtureDocument({ model: { getPositionAt: offset => ({ lineNumber: 1, column: offset + 1 }) } }), model = documentModel.model;
-    for (const { range } of sourceDecorations(index, reviewCandidates(index, { fonts: false, edits: false, text: true, targets: [], connections: [connection] }), false, true, undefined, documentModel)) {
+    for (const { range } of sourceDecorations(index, reviewCandidates(index, { fonts: false, text: true, targets: [], connections: [connection] }), documentModel)) {
       if (range.startColumn - 1 < index.ends[end - 1] && range.endColumn - 1 > index.starts[start])
         assert.equal(range.startColumn, range.endColumn, 'unchanged letters cannot receive a difference highlight');
     }
@@ -93,7 +91,7 @@ for (const hyphen of ['-', '\u2010', '\u2011']) test(`wrapped compounds retain a
     [`Revolutions${hyphen}Agitations${hyphen}`, `Revolutions${hyphen}\nAgitations${hyphen}`],
     ['hineinzuziehen, ohne', `hin${hyphen},\neinzuziehen, ohne`]
   ]) {
-    const diff = api.textDiff(html, pdf, true, Infinity, true);
+    const diff = api.localTextDiff(html, pdf, true, Infinity);
     assert.equal(diff.parts.map(part => part.html).join(''), html);
     assert.equal(diff.parts.map(part => part.pdf).join(''), pdf);
     assert.ok(diff.parts.filter(part => part.changed).every(part => !/[\p{L}\p{N}]/u.test(part.html + part.pdf)),

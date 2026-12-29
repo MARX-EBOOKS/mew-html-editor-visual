@@ -115,6 +115,7 @@
           } else if (!empty) {
             const frame = { ...stack.at(-1), name, definition: node }, style = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(text);
             node.rawStart = raw.length;
+            if (name === "sup" || name === "sub") frame.vertical = name;
             const italic = /(?:^|;)\s*font-style\s*:\s*([^;!]+)/i.exec(style?.[1] ?? style?.[2] ?? "")?.[1].trim();
             const bold = /(?:^|;)\s*font-weight\s*:\s*([^;!]+)/i.exec(style?.[1] ?? style?.[2] ?? "")?.[1].trim();
             node.italic = italic && /^(normal|italic|oblique)\b/i.test(italic) ? !/^normal$/i.test(italic) : /^(i|em)$/.test(name) ? true : null;
@@ -251,7 +252,7 @@
     save() { return this.request("reviewSave", { source: this.getValue() }); }
     showReviewHover(range, hover, focus = false) { this.send("reviewHover", { range, hover, focus }); }
     async runReviewAction(action) {
-      if (!['prev', 'next', 'apply', 'advance', 'all', 'save', 'preview-diff', 'close'].includes(action)) return;
+      if (!['prev', 'next', 'apply', 'save', 'preview-diff', 'close'].includes(action)) return;
       const button = document.querySelector(`.replacement-review:not([hidden]) [data-${action}]`);
       if (button && !button.disabled && !button.hidden) {
         try { await button.onclick?.call(button); }

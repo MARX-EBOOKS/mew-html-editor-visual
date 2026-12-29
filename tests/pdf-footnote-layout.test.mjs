@@ -3,6 +3,129 @@ import test from 'node:test';
 import { engine } from './support/pdf-harness.mjs';
 
 const api = engine();
+
+test('ME36-429 aligns the numbered title across the layout break and skips the repeated running head', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const header = '226 • Engels an Edward R.Pease • 27. Januar 1886 429\n';
+  const title = '226\nEngels an Edward R. Pease', printed = '226\nEngels an Edward R.Pease';
+  const tail = '\n(Entwurf)\n[London] 27. Jan. 86\nWerter Herr,\nIn Beantwortung Ihres freundlichen Schreibens von gestern muß ich Ihnen leider mitteilen,';
+  const source = new api.PdfConnections(locator, { raw: '\n' + title + '\nin London ' + tail });
+  const raw = header + printed + '\nin London15551' + tail;
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [459],
+    pages: [{ number: 459, start: 0, end: raw.length, breaks: [header.length + 4, raw.indexOf('[London]')], parts: [] }] });
+  const { items } = source.getDifferences([target]);
+  assert.deepEqual(Array.from(items, i => [i.comparison.html, i.comparison.pdf]), [['', '15551']]);
+  const hit = source.range(target, 1, 1 + title.length);
+  assert.deepEqual([hit.start, hit.end], [header.length, header.length + printed.length]);
+  const back = source.range(target, hit.start, hit.end, true);
+  assert.deepEqual([back.start, back.end], [1, 1 + title.length]);
+  assert.equal(source.range(target, 0, 3, true), null);
+});
+
+test('ME36-197 keeps repeated footnotes aligned across page-range dashes', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'anstatt ihn auf einen einzigen zu konzen-\n';
+  const note = ' siehe Band 23 unserer Ausgabe, S.';
+  const source = new api.PdfConnections(locator, { raw: body + `2${note}617–625\n3${note}205–208\n4${note}335–340` });
+  const raw = body + `2${note} 617-625 - 3${note} 205 - 2 0 8 -\n4${note} 335-340\n`;
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [227],
+    pages: [{ number: 227, start: 0, end: raw.length - 1, breaks: [body.length], parts: [] }] });
+  const { items, missing } = source.getDifferences([target]);
+  assert.equal(missing.length, 0);
+  assert.deepEqual(Array.from(items, ({ comparison: c }) => [c.html, c.pdf]), [['–', '-'], ['–', ' - '], ['–', '-']]);
+});
+
+test('detached punctuation does not split a word or hide a missing passage', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'Hier endet der vorherige Absatz.\n';
+  const raw = body + 'X ,Neae Rheinische Zeitung\n';
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [1],
+    pages: [{ number: 1, start: 0, end: raw.length, breaks: [body.length], parts: [] }] });
+  for (const prefix of ['Alt „', 'Eine lange fehlende Passage „']) {
+    const source = new api.PdfConnections(locator, { raw: body + prefix + 'Neue Rheinische Zeitung' });
+    const { items, missing } = source.getDifferences([target]);
+    assert.deepEqual(Array.from(missing, item => item.comparison.html), prefix === 'Alt „' ? [] : [prefix]);
+    if (!missing.length) assert.equal(items[0].comparison.pdf, 'X');
+  }
+});
+
+test('ME36-055 keeps the damaged footnote prefix separate from the body reference', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'dürfte heute kaum mehr ein Gemüt irgendwie erregen.';
+  const html = '<p>' + body + '“<a id="A81"></a></p>\r\n<aside>\r\n'
+    + '<p><a id="F7" href="#ZF7">7</a> ‚<i>Neue Rheinische Zeitung</i>‘</p>\r\n</aside>';
+  const source = new api.PdfConnections(locator, html);
+  const raw = body + '"[811\n' + "' ,Neae Rheinische Zeitung'\n";
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [85],
+    pages: [{ number: 85, start: 0, end: raw.length, breaks: [raw.indexOf("'")], parts: [] }] });
+  const { items, missing } = source.getDifferences([target]);
+  assert.equal(missing.length, 0);
+  const start = source.raw.indexOf('7 ‚Neue'), end = start + '7 ‚Neue'.length;
+  assert.deepEqual(Array.from(items.filter(i => i.sourceStart >= start), i => [i.comparison.html, i.comparison.pdf]),
+    [['7', "'"], ['‚', ','], ['u', 'a']]);
+  const hit = source.range(target, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), "' ,Neae");
+  const back = source.range(target, hit.start, hit.end, true);
+  assert.deepEqual([back.start, back.end], [start, end]);
+});
+
+test('ME36-019 separates the attached reference from the OCR error before a layout break', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const title = '12\nEngels an Achille Loria\nin Mantua';
+  const body = '[London, Ende April 1883]\nProf. Achille Loria.\nSehr geehrter Herr,';
+  const html = '<h1>' + title + '<a id="A271"></a><br><b>(Entwurf)</b></h1>\r\n<p>' + body + '</p>';
+  const source = new api.PdfConnections(locator, html);
+  const raw = title + '1271\n(Entwarf)\n' + body + '\n2*\n';
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [49],
+    pages: [{ number: 49, start: 0, end: raw.length, breaks: [raw.indexOf(body)], parts: [] }] });
+  const shared = source.getDifferences([target]);
+  const { items } = source.reviewCandidates(shared);
+  assert.deepEqual(Array.from(items, item => [item.comparison.html, item.comparison.pdf]),
+    [['', '1271'], ['u', 'a']]);
+  assert.equal(shared.missing.length, 0);
+  const start = source.raw.indexOf('(Entwurf)'), end = start + 9;
+  const hit = source.range(target, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), '(Entwarf)');
+  const back = source.locateSource([{ index: target, start: hit.start, end: hit.end }]);
+  assert.deepEqual([back.hit.start, back.hit.end], [start, end]);
+  assert.equal(api.applyTextEdits(html, items[1].options[0].edits), html.replace('Entwurf', 'Entwarf'));
+});
+
+test('an unrelated line between two mapped blocks stays read-only', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const head = 'Eine längere Überschrift ohne Ziffern', tail = 'Hier beginnt der erste vollständige Absatz.';
+  const source = new api.PdfConnections(locator, head + '\n(Entwurf)\n' + tail);
+  const raw = head + '1271\n(Anhang)\n' + tail + '\n2*\n';
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [1],
+    pages: [{ number: 1, start: 0, end: raw.length, breaks: [raw.indexOf(tail)], parts: [] }] });
+  const shared = source.getDifferences([target]);
+  const { items } = source.reviewCandidates(shared);
+  const missing = items.find(item => item.missing && item.comparison.html.includes('Entwurf'));
+  assert.ok(missing);
+  assert.equal(missing.options[0].edits.length, 0);
+});
+
+test('ME34-401 maps the footnote across a bracket error even when its last word recurs', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'Charakter als Klassenkampf der Industriearbeiter gegen die Bourgeoisie vertiefte. Ferner wird ihm vorgeworfen seine Zurückweisung der bürgerlichen Demokratie.';
+  const first = 'Schweitzer war ein großer Lump, aber ein sehr talentvoller Kopf. ';
+  const rest = 'bestand grade darin, daß er den ursprünglichen engen Lassalleanismus durchbrach. So hat er doch das Verdienst, den Gesichtskreis erweitert zu haben.';
+  const source = new api.PdfConnections(locator, { raw: body + '\n' + first + '<Sein Verdienst ' + rest });
+  const page = first + '(Sein Verdienst\n26 Marx/Engels, Werke, Bd. 34\n', raw = page + body + '\n' + rest;
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [433, 434], pages: [
+    { number: 433, start: 0, end: page.length - 1, parts: [] },
+    { number: 434, start: page.length, end: raw.length, breaks: [page.length + body.length + 1], parts: [] }
+  ] });
+  const { items } = source.getDifferences([target]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].comparison.html, '<');
+  assert.equal(items[0].comparison.pdf, '(');
+  const text = 'Sein Verdienst', start = source.raw.indexOf(text), end = start + text.length;
+  const hit = source.range(target, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), text);
+  const reverse = source.range(target, hit.start, hit.end, true);
+  assert.deepEqual([reverse.start, reverse.end], [start, end]);
+});
 const item = (str, x, baseline, height = 7.5, width = str.length * 4) => ({
   str, width, height, hasEOL: false, transform: [7.425, 0, 0, height, x, baseline]
 });
@@ -42,7 +165,8 @@ test('ME33-332 extends an anchor inside ß back to a split OCR label', () => {
     pages: [{ start: 0, end: raw.length, breaks: [body.length], parts: [] }] });
   const { items } = source.getDifferences([page]);
   assert.ok(!items.some(item => item.missing));
-  assert.ok(items.some(({ comparison }) => comparison.html === '4' && comparison.pdf === '1'));
+  // Decision 30: retain punctuation and spacing inside the OCR change.
+  assert.ok(items.some(({ comparison }) => comparison.html === '4)' && comparison.pdf === ' 1'));
   const start = source.raw.indexOf(note), end = start + note.length;
   const hit = source.range(page, start, end);
   assert.equal(raw.slice(hit.start, hit.end), note);
@@ -60,7 +184,7 @@ for (const leading of [true, false]) test(`ME33-027 keeps the ${leading ? 'first
   const raw = leading ? name + extra + ' ' + rest : rest + ' ' + extra + name;
   const page = new api.PdfConnections(locator, { raw, sourcePages: [59], parts: [],
     pages: [{ start: 0, end: raw.length, breaks: [0] }] });
-  source.connect([page]);
+  source.getDifferences([page]);
   const start = source.raw.indexOf(name);
   assert.equal(source.missingRange(page, start, start + name.length), null);
   const hit = source.range(page, start, start + name.length);
@@ -103,7 +227,7 @@ test('unmapped passages retry selection search without reusing occupied PDF text
       pages: [{ start: 0, end: raw.length, breaks: [left.length, missing ? start : end] }] });
     const selected = page.search(source.entry(start, end));
     assert.equal(selected.start, left.length);
-    source.connect([page]);
+    source.getDifferences([page]);
     if (missing) {
       assert.ok(!source.pairs.some(pair => pair.start <= start && pair.end >= end));
       assert.ok(source.missingRange(page, start, end));
@@ -124,7 +248,7 @@ test('ME33-014 maps the first note before a later anchor on the same PDF line', 
   const raw = body + notes.join(' - ').replace(' – I“', '-1"');
   const page = new api.PdfConnections(locator, { raw, sourcePages: [46], parts: [],
     pages: [{ start: 0, end: raw.length, breaks: [body.length] }] });
-  source.connect([page]);
+  source.getDifferences([page]);
   const start = source.raw.indexOf(notes[0]), end = start + notes[0].length;
   assert.equal(source.missingRange(page, start, end), null);
   const hit = source.range(page, start, end);
@@ -173,7 +297,7 @@ test('ME33-006 keeps footnote 16 aligned after a wrapped footnote with an OCR nu
   const raw = '12 Gebrauchswert, daher - 13 Nicolas Leon Thieblin - 1 4 in einer Dr-osehke - 1 6 so-\nweit - 16 etwas - 1 7 obendrein';
   const page = new api.PdfConnections(locator, { raw, sourcePages: [38], parts: [],
     pages: [{ start: 0, end: raw.length, breaks: [0] }] });
-  source.connect([page]);
+  source.getDifferences([page]);
   for (const [html, pdf] of [['Léon Thiéblin', 'Leon Thieblin'], ['Droschke', 'Dr-osehke'],
     ['soweit', 'so-\nweit'], ['16 etwas', '16 etwas'], ['etwas', 'etwas']]) {
     const at = source.raw.indexOf(html), end = at + html.length;
@@ -437,3 +561,44 @@ test('ME04-483 matches both notes in one PDF footer by their complete bodies', a
 });
 
 
+
+for (const [file, before, html, pdf, word, error, ocr] of [
+  ['ME35-017', 'müssen für die Ausgaben, die wir ihr aufbürden.\n',
+    '7 A.W.Korwin-Krukowskaja\n8 Vorstellung\n9 selbstverständlich\n10 Sie haben sie im Stich gelassen!',
+    "'A.W.Korwin-Krukowskaja- 8 Vorstellung- 9 selbstverständlich - 1 0 Sie haben sie im Stich gelassen!\n2 Marx/Engels, Werke, Bd. 35",
+    'Vorstellung', '7', "'"],
+  ['ME35-023', 'Aber das kommt von der vereinseitigten Denkweise der ',
+    'Herren. dydx resolut und ohne Umschweife = 00 zu setzen, will ihnen nicht in den Schädel.',
+    'Herren. ^ resolut und ohne Umschweife — zu setzen, will ihnen nicht\ndx U\nin den Schädel.',
+    'Herren.', 'dydx', '^']
+]) test(`${file} aligns the start of a layout block despite OCR errors`, () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const source = new api.PdfConnections(locator, { raw: before + html });
+  const raw = before.trimEnd() + '\n' + pdf;
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [1],
+    pages: [{ number: 1, start: 0, end: raw.length, breaks: [before.length], parts: [] }] });
+  const { items } = source.getDifferences([target]);
+  assert.ok(!items.some(({ comparison }) => comparison.html.includes(word) || comparison.pdf.includes(word)));
+  assert.ok(items.some(({ comparison }) => comparison.html === error && comparison.pdf === ocr));
+  const start = source.raw.indexOf(word), end = start + word.length;
+  const hit = source.range(target, start, end);
+  assert.equal(raw.slice(hit.start, hit.end), word);
+  const reverse = source.range(target, hit.start, hit.end, true);
+  assert.deepEqual([reverse.start, reverse.end], [start, end]);
+});
+
+for (const [page, heading, date, noise, scanned, letter] of [
+  [214, '115\nEngels an August Bebel\nin Plauen bei Dresden', '11. Okt. 84', '. . . „ . , ', '1 l.Okt. 84', 'l'],
+  [268, '141\nEngels an Hermann Schlüter\nin Hottingen-Zürich', '1. Jan. 1885', 'o w < b c Li«.. ', 'I.Jan. 1885', 'I'],
+]) test(`ME36-${page} aligns the date after OCR debris at a layout break`, () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const tail = '\nIch erhielt Ihre werten Zeilen vom 10. sowie auch das Ms. der Frau Kelley-Wischnewetzky';
+  const source = new api.PdfConnections(locator, { raw: heading + '\nLondon, ' + date + tail });
+  const raw = heading + '\n' + noise + 'London, ' + scanned + tail;
+  const number = page + 30;
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [number],
+    pages: [{ number, start: 0, end: raw.length, breaks: [heading.length + 1], parts: [] }] });
+  const { items, missing } = source.getDifferences([target]);
+  assert.equal(missing.length, 0);
+  assert.deepEqual(Array.from(items, ({ comparison: c }) => [c.html, c.pdf]), [['1', letter]]);
+});

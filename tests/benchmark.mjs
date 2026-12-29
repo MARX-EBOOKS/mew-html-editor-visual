@@ -15,7 +15,7 @@ for (const [name, data] of cases) {
     const start = performance.now();
     const run = replay(name);
     const { source, target, items } = run;
-    const marks = sourceDecorations(source, items, false, true, undefined, documentModel);
+    const marks = sourceDecorations(source, items, documentModel);
     const elapsed = performance.now() - start;
     checkReading(run, name);
     checkSelection(run, name);

@@ -65,7 +65,7 @@ try {
       return { completion, action: count, texts: completions.map(value => value.insertText), actions: actions.length };
     } finally { model.getValue = getValue; ReplacementReview.bindSuggestions(suggestionEditor, plans); }
   });
-  assert.deepEqual(reads, { completion: 1, action: 1, texts: ['RIGHT', 'OTHER'], actions: 2 }, 'each request reads one source snapshot for all candidates');
+  assert.deepEqual(reads, { completion: 1, action: 0, texts: ['RIGHT', 'OTHER'], actions: 2 }, 'completion and code actions share one source snapshot for this document version');
   assert.equal(await page.evaluate(() => actionProvider.provideCodeActions(
     suggestionEditor.getModel(), new monaco.Range(1, 3, 1, 3)).actions[0].title), 'RIGHT');
   await page.evaluate(() => suggestionEditor.setPosition({ lineNumber: 1, column: 8 }));
@@ -277,16 +277,19 @@ try {
   });
   assert.equal(await page.locator('[data-switch]').isVisible(), true, 'unavailable review retains its opening layout');
   assert.equal(await page.locator('[data-switch]').textContent(), 'Peer window');
-  await page.evaluate(() => ReplacementReview.showNotice({ title: 'Notice', message: 'A short notice',
-    anchor: { left: 100, top: 500, bottom: 520 } }));
+  await page.evaluate(() => {
+    ReplacementReview.register({ id: 'notice', label: 'Notice', compact: true, provide: () => [],
+      presentation: () => ({ side: 'pdf', container: document.documentElement, anchor: { left: 100, top: 500, bottom: 520 } }),
+      content: ({ context }) => ({ readOnly: true, message: context.request.message, advance: false, expanded: false, all: false }) });
+    return ReplacementReview.open('notice', suggestionEditor, null, 0, { message: 'A short notice' });
+  });
   assert.equal(await page.locator('[data-switch]').isHidden(), true, 'a notice clears the previous switch button');
   const noticeBox = await page.locator('.replacement-review').boundingBox();
-  assert.ok(noticeBox.x >= 99 && noticeBox.y + noticeBox.height <= 500, 'a notice without layout keeps its explicit anchor');
+  assert.ok(noticeBox.x >= 99 && noticeBox.y + noticeBox.height <= 500, 'a read-only review keeps its explicit anchor');
   await page.evaluate(() => dispatchEvent(new Event('resize')));
   await page.waitForTimeout(50);
   assert.deepEqual(await page.locator('.replacement-review').boundingBox(), noticeBox, 'relayout retains the notice anchor');
-  await page.evaluate(() => ReplacementReview.showNotice({ message: 'A long notice\n'.repeat(80),
-    anchor: { left: 100, top: 500, bottom: 520 } }));
+  await page.evaluate(() => ReplacementReview.open('notice', suggestionEditor, null, 0, { message: 'A long notice\n'.repeat(80) }));
   const limited = await page.locator('.replacement-review').boundingBox();
   await page.setViewportSize({ width: 1400, height: 1300 });
   await page.waitForFunction(height => document.querySelector('.replacement-review').getBoundingClientRect().height > height + 100, limited.height);

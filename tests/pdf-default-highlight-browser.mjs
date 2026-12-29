@@ -46,7 +46,7 @@ try {
   const marker = page.locator('.mew-pdf-default-highlight > div').first();
   try { await marker.waitFor({ state: 'visible', timeout: 5000 }); }
   catch (error) {
-    console.error(await page.evaluate(() => ({ status: PdfSelection.status, editor: !!PdfSelection.editor, source: PdfSelection.locator.index?.raw, items: PdfSelection.locator.review?.items?.length, text: mewWorkbench.editor.document?.snapshot, errors: document.querySelectorAll('.mew-ocr-diff-text').length })));
+    console.error(await page.evaluate(() => ({ status: PdfSelection.status, editor: !!PdfSelection.editor, source: PdfSelection.locator.index?.raw, items: PdfSelection.locator.index?.prepared?.review?.items?.length, text: mewWorkbench.editor.document?.snapshot, errors: document.querySelectorAll('.mew-ocr-diff-text').length })));
     throw error;
   }
   assert.equal(await page.locator('.replacement-review:visible').count(), 0);

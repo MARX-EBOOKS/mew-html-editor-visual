@@ -28,7 +28,7 @@ try {
       const textCount = await page.evaluate(() => {
         const locator = PdfSelection.locator, model = readerMonaco.editor.getModel();
         const target = locator.getDocumentIndex(ReaderUI.getPdfViewer().pdfDocument, ReaderUI.getPdfSourcePages());
-        return locator.cacheReview({ index: locator.editorSourceIndex(readerMonaco.editor.document) }, { fonts: false, targets: [target] }).items.length;
+        return locator.editorSourceIndex(readerMonaco.editor.document).candidates([target]).length;
       });
       assert.ok(total >= textCount, `${entry} must include the prepared page's text candidates`);
       for (let position = 2; position <= total; position++) {

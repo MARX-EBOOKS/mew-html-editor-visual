@@ -63,6 +63,7 @@
     try {
       const editorPath = await editorPathForPage(volume, page);
       if (volume !== state.volume || page !== state.page || !syncChannel) return;
+      window.PdfSelection?.attachEditor(ui.getSourceEditor());
       syncChannel.postMessage({
         source: "reader", type: "reader-page", volume, page, path: editorPath
       });
@@ -79,6 +80,10 @@
         else if (message.type === "editor-combine-failed") combineRequest.reject(new Error(message.error));
       }
       return;
+    }
+    if (message.type === "editor-ready" || message.type === "editor-page") {
+      if (!pairedWindow || pairedWindow.closed) pairedWindow = openEditorWindow();
+      window.PdfSelection?.attachEditor(ui.getSourceEditor());
     }
     if (message.type === "editor-ready") return announceReaderPage();
     if (message.type !== "editor-page" || !message.path) return;
@@ -137,6 +142,7 @@
           return opened && state.volume === volume && state.page === page;
         } };
       } };
+    window.PdfSelection?.attachEditor(source.editor);
     updateHistoryButtons();
   }
 
@@ -714,8 +720,9 @@
     ui.init({
       theme: dark => { if (monaco) core.setMonacoTheme(monaco, dark); },
       editorScale: value => source?.setScale(value),
-      sourceEditor: workbench => {
+      sourceEditor: () => {
         if (state.workspaceMode !== "reader") return source?.editor;
+        const workbench = pairedWindow?.closed ? null : pairedWindow?.mewWorkbench;
         const model = workbench?.documents.get(editorPathCache.get(`${state.volume}:${state.page}`))?.model;
         return model && workbench.editor.getModel() === model ? workbench.editor : null;
       },

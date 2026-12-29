@@ -167,7 +167,7 @@ try {
     assert.equal(editor.selection, selection, 'opening the PDF popup preserves the native selection and its direction');
     if (expected === 'Before') {
       const offsets = await page.evaluate(() => {
-        const { box, anchorElement } = PdfSelection.selectionNotice;
+        const { box, anchorElement } = PdfSelection.notice;
         const rect = anchorElement.getBoundingClientRect(), panel = document.querySelector('.replacement-review').getBoundingClientRect();
         return [panel.left - rect.left - box.x * rect.width, panel.top - rect.top - (box.y + box.h) * rect.height,
           rect.top + box.y * rect.height - panel.bottom];
@@ -177,7 +177,7 @@ try {
     await popup.locator('[data-close]').click();
   }
   await page.locator('#tools summary').click();
-  await page.getByRole('button', { name: 'PDF 文字差异审阅', exact: true }).click();
+  await page.getByRole('button', { name: 'PDF 校对', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.replacement-review [data-comparison]')?.textContent.includes('HTML:'), null, { timeout: 10000 }).catch(async error => {
     console.log(await page.locator('.replacement-review').textContent()); console.log(errors); throw error;
   });
@@ -187,7 +187,7 @@ try {
   assert.equal(diffCalls, 1, 'review preview opens the VS Code diff editor');
   assert.equal(text, original, 'native diff leaves source unchanged');
   await page.locator('#tools summary').click();
-  await page.getByRole('button', { name: 'PDF 文字差异审阅', exact: true }).click();
+  await page.getByRole('button', { name: 'PDF 校对', exact: true }).click();
   const expected = '<p>Before RONG after.</p>';
   await popup.locator('[data-save]').click();
   await page.waitForFunction(expected => window.ReaderUI.getSourceEditor().getValue() === expected, expected);

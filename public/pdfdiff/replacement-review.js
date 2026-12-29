@@ -28,11 +28,10 @@
         return { left, top, right, width: right - left, height: Math.max(a.top + a.height, b.top + b.height) - top };
       };
       for (const hit of hits) {
-        const caret = !index.raw.slice(hit.start, hit.end).trim();
-        const key = `${hit.start}:${hit.end}:${Number(caret)}:${Number(!!hit.endBias)}`;
+        const key = `${hit.start}:${hit.end}:${Number(!!hit.endBias)}`;
         let measured = cache.ranges.get(key);
         if (!measured) {
-          const areas = [];
+          const areas = [], caret = !index.raw.slice(hit.start, hit.end).trim();
           let noticeBox = null, first = null;
           const at = caret && hit.endBias ? Math.max(0, hit.start - 1) : hit.start;
           for (const part of index.fontRuns(at, caret ? at : hit.end, true)) {
@@ -55,13 +54,12 @@
           if (noticeBox) cache.ranges.set(key, measured);
           if (cache.ranges.size > 256) cache.ranges.delete(cache.ranges.keys().next().value);
         }
-        const missing = missingClass && hit.difference?.missing;
-        if (missing && (markers || caret) && measured.focus) {
-          const first = measured.focus;
+        const first = measured.focus;
+        if (first && missingClass && hit.difference?.missing && (markers || first.caret)) {
           boxes.push(measured.marker ||= { ...first, x: first.x - (first.caret ? 0 : 2 / width),
             w: 4 / width, caret: true, missing: true });
         } else boxes.push(...measured.boxes);
-        if (hit === focusHit && !focus) focus = measured.focus;
+        if (hit === focusHit) focus = first;
         if (measured.box) notices.push({ ...hit.difference, box: measured.box, clickBoxes: measured.boxes,
           target: { index, start: hit.start, end: hit.end }, source: hit.source });
       }
@@ -118,20 +116,20 @@
       if (event?.source === 'replacement-review-close') return null;
       // A text drag owns its full range, even when it ends on a diff marker.
       if (!event?.lineRange && !range.isEmpty?.()) return null;
-      const collection = marks.get(editor)?.collection, position = event?.position || range.getStartPosition();
+      const state = marks.get(editor), position = event?.position || range.getStartPosition();
       const node = editor.getDomNode?.(), box = event?.clientX !== undefined && node?.getBoundingClientRect();
-      for (let i = 0; i < (collection?.length || 0); i++) {
-        const mark = collection.getRange(i);
-        if (event?.lineRange ? mark?.intersectRanges(event.lineRange) : mark?.containsPosition(position)
+      for (let i = 0; i < (state?.collection.length || 0); i++) {
+        const mark = state.collection.getRange(i);
+        if (!mark) continue;
+        const hit = event?.lineRange ? mark.intersectRanges(event.lineRange) : mark.containsPosition(position)
           && (mark.isEmpty() || event?.source === 'keyboard' || position.lineNumber !== mark.endLineNumber || position.column !== mark.endColumn
-            || box && event.clientX < box.left + editor.getScrolledVisiblePosition(position)?.left * box.width / node.offsetWidth))
-          return { range: mark, item: marks.get(editor)?.values?.[i]?.reviewItem };
+            || box && event.clientX < box.left + editor.getScrolledVisiblePosition(position)?.left * box.width / node.offsetWidth);
         // Missing text beside a space must also be reachable from that space.
-        if (!event?.lineRange && mark?.isEmpty() && position.lineNumber === mark.startLineNumber
+        if (hit || !event?.lineRange && mark.isEmpty() && position.lineNumber === mark.startLineNumber
           && position.column + 1 === mark.startColumn && /^\s$/u.test(editor.getModel().getValueInRange({
             startLineNumber: position.lineNumber, startColumn: position.column,
             endLineNumber: mark.startLineNumber, endColumn: mark.startColumn })))
-          return { range: mark, item: marks.get(editor)?.values?.[i]?.reviewItem };
+          return { range: mark, item: state.values[i]?.reviewItem };
       }
       return null;
     }
@@ -196,8 +194,8 @@
       const values = state.provide?.(model) || (active ? session.items.flatMap(item => item.options) : []);
       const start = model.getOffsetAt(range.getStartPosition()), end = model.getOffsetAt(range.getEndPosition());
       return values.flatMap(value => {
-        if (!value.edits?.length || !(value.range ? value.range.start <= end && value.range.end >= start
-          : value.edits.some(edit => edit.start <= end && edit.end >= start))) return [];
+        if (value.range && (value.range.start > end || value.range.end < start)) return [];
+        if (!value.edits?.length || !value.range && !value.edits.some(edit => edit.start <= end && edit.end >= start)) return [];
         try { return [{ ...value, edits: editor.document.validateEdits(value.edits) }]; }
         catch { return []; }
       });
@@ -210,7 +208,7 @@
       if (!hovering) return;
       hovering = false;
       const active = session?.context.editor === editor && valid() && get('apply').getAttribute('aria-pressed') === 'true';
-      paintRevision(editor, editor.getModel(), [session, active], active ? selectedEdits() : [], active ? session.content.previewDecorations : []);
+      paintRevision(editor, editor.getModel(), [session, active], active ? session.content.previewEdits ?? selectedEdits() : [], active ? session.content.previewDecorations : []);
     };
     controller._actionWidgetService = {
       get isVisible() { return widgets.isVisible; }, hide: widgets.hide.bind(widgets),
@@ -403,21 +401,17 @@
     if (widget) { widget.editor.removeContentWidget(widget); widget = null; document.body.append(panel); delete panel.dataset.contentWidget; panel.removeAttribute('widgetid'); panel.style.cssText = ''; }
     const previous = session, context = previous?.context; session = null;
     editorSuggestions.get(context?.editor)?.refreshActions();
-    previous?.provider.onClose?.(context);
+    previous?.provider.onClose?.(context, dismiss);
     if (dismiss && previous && context.editor.getModel() === context.model) {
       const selected = context.editor.getSelection();
-      if (selected && restoreFocus && !selected.isEmpty()) context.editor.setPosition(selected.getPosition(), 'replacement-review-close');
+      if (selected && !selected.isEmpty() && (restoreFocus || context.editor.getDomNode()?.ownerDocument !== document)) context.editor.setPosition(selected.getPosition(), 'replacement-review-close');
     }
     if (dismiss && previous) opposite(previous)?.host.close(false, false);
-    const detail = dismiss && previous && { id: previous.provider.id, editor: context.editor, model: context.model };
-    if (detail) window.dispatchEvent(new CustomEvent('replacement-review-closed', { detail }));
-    const owner = context?.editor.getDomNode()?.ownerDocument.defaultView;
-    if (detail && owner && owner !== window) owner.dispatchEvent(new owner.CustomEvent('replacement-review-closed', { detail }));
     if (dismiss && restoreFocus && panel.dataset.side !== 'pdf') context?.editor.focus();
   }
   function stale(event) {
     if (!session) return;
-    if (session.selection) return close(false, false);
+    session.selection = undefined;
     const saved = session;
     if (!saved.stale) saved.resumeOffset = saved.anchorOffset ?? 0;
     saved.stale = true; ++generation; clearPreview(); revisionMarks.clearMarks();
@@ -431,54 +425,36 @@
     message(t`正在自动重新计算差异…`); controls();
     if (!composing) manualTimer = setTimeout(() => void refreshAfterEdit(saved), 350);
   }
-  function refreshAfterEdit(saved, priority = false, focus = false) {
+  function refreshAfterEdit(saved, focus = false) {
     if (saved.refreshTask) return saved.refreshTask;
     if (session !== saved || !saved.stale || composing || saved.context.editor.getModel() !== saved.context.model || saved.provider.available?.(saved.context.editor) === false) return Promise.resolve();
     const request = ++generation, snapshot = saved.context.documentModel.snapshot, { source, version } = snapshot;
     const context = { ...saved.context, source, version, snapshot, request: { side: saved.context.request?.side } };
-    let resolveReady;
-    const task = saved.refreshTask = new Promise(resolve => { resolveReady = resolve; });
-    const ready = () => {
-      if (saved.refreshTask === task) saved.refreshTask = null;
-      resolveReady();
-    };
-    const accept = result => {
+    const { provider } = saved;
+    return saved.refreshTask = Promise.resolve().then(() =>
+      provider.locator ? provider.locator.reviewItems(context) : provider.provide(context)
+    ).then(result => {
       if (session !== saved || request !== generation || !contextCurrent(saved.provider, context)) return false;
       const { items, choices, selection } = validateCandidates(result, saved.choices);
-      const selectedId = !saved.stale && saved.items[saved.position]?.id;
-      let found = selectedId ? items.findIndex(item => item.id === selectedId) : -1;
-      if (found < 0) found = items.findIndex(item => {
+      const found = items.findIndex(item => {
+        if (item.pdfSource) {
+          const { index, start, end } = item.pdfSource;
+          return index.starts[start] >= saved.resumeOffset || index.ends[end - 1] > saved.resumeOffset;
+        }
         const range = item.range || saved.provider.content({ ...saved, context, items, choices }, item).range;
         return range && (saved.context.model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }) > saved.resumeOffset
           || saved.context.model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn }) >= saved.resumeOffset);
       });
       Object.assign(saved, { items, choices, selection, position: found < 0 ? items.length : found,
-        context, stale: false, partial: !!result.partial });
-      // An applied replacement advances like the navigation buttons do: the source
-      // selection moves to the current candidate, so the PDF highlights it at once.
+        context, stale: false });
       render(!focus);
-      return true;
-    };
-    const provide = async () => saved.provider.locator ? saved.provider.locator.reviewItems({ ...context,
-        priority: priority ? { offset: saved.resumeOffset } : undefined,
-        onProgress: partial => {
-          if (!accept(partial)) return false;
-          ready();
-          return new Promise(resolve => {
-            const painted = () => setTimeout(() => resolve(session === saved && request === generation), 0);
-            if (document.visibilityState === 'hidden') painted();
-            else requestAnimationFrame(painted);
-          });
-        }
-      }) : saved.provider.provide(context);
-    void provide().then(accept).catch(error => {
+    }).catch(error => {
       if (session === saved && request === generation) message(error.message);
     }).finally(() => {
-      ready();
-      if (session === saved && saved.stale && !composing && request !== generation && !saved.refreshTask)
+      saved.refreshTask = null;
+      if (session === saved && saved.stale && !composing && request !== generation)
         manualTimer = setTimeout(() => void refreshAfterEdit(saved), 0);
     });
-    return task;
   }
 
   function controls() {
@@ -489,12 +465,12 @@
     get('save').disabled = !workspace()?.save || !canApply;
     get('save').textContent = session?.stale ? t`更新中....` : t`替换&保存`;
     const blocked = !currentVersion || !!session?.applying;
-    const { position = 0, items = [], partial, selection } = session || {};
+    const { position = 0, items = [], selection } = session || {};
     const [first, last] = selection?.queueRange || [position, position];
     const number = first === last ? Math.min(first + 1, items.length) : `${first + 1}–${last + 1}`;
     get('prev').disabled = blocked || position <= 0;
-    get('next').disabled = blocked || position >= items.length - 1;
-    get('position').textContent = session && !selection?.readOnly ? `${number} / ${items.length}${partial ? '+' : ''}` : '';
+    get('next').disabled = blocked || last >= items.length - 1;
+    get('position').textContent = session && !selection?.readOnly ? `${number} / ${items.length}` : '';
   }
   async function open(id, suppliedEditor, focusId, fallbackPosition = 0, requestData = null) {
     const provider = providers.get(id), target = suppliedEditor || window.mewWorkbench?.editor || window.readerMonaco?.editor;
@@ -551,10 +527,10 @@
       if (request !== generation || providers.get(id) !== provider) return;
       if (target.getModel() !== model || !contextCurrent(provider, context)) { stale(); return; }
       const { items, choices, selection } = validateCandidates(result, snapshot?.choices);
-      const found = selection?.queueRange[0] ?? items.findIndex(item => item.id === focusId);
+      const found = selection?.queueRange[0] ?? items.findIndex(item => item.id === (focusId ?? requestData?.candidateId));
       Object.assign(session, { items, selection,
         position: found >= 0 ? found : Math.max(0, Math.min(fallbackPosition, items.length - 1)),
-        choices, partial: !!(result.partial || snapshot?.partial) });
+        choices });
       render(!!requestData, !!requestData?.mirror);
     } catch (error) { if (request === generation) {
       if (provider.isCurrent && !provider.isCurrent(context)) stale();
@@ -569,13 +545,11 @@
       clearPreview(); revisionMarks.clearMarks();
     }
     const peer = opposite(session);
-    session.content = session.provider.content?.(session, item, peer?.side === 'pdf') || {};
-    panel.hidden = !!session.content.hidden;
-    const content = session.content;
+    const content = session.content = session.provider.content?.(session, item) || {};
     let previewEnabled = false;
     try { previewEnabled = !session.stale && localStorage.getItem(previewKey) === 'true'; } catch {}
     get('apply').setAttribute('aria-pressed', String(previewEnabled));
-    if (!session.stale && !session.partial) editorSuggestions.get(editor)?.refreshActions();
+    if (!session.stale) editorSuggestions.get(editor)?.refreshActions();
     get('options').replaceChildren(); controls();
     get('prev').parentElement.hidden = !!content.readOnly;
     message(content.message || ''); comparison(content.comparison);
@@ -597,20 +571,30 @@
     } else session.provider.onClose?.(session.context);
     if (!session.stale && editor.getDomNode()?.ownerDocument === document) {
       paintRevision(editor, model, [model, version ?? source, item, session.choices.get(item?.id), previewEnabled],
-        previewEnabled ? selectedEdits() : [], previewEnabled ? content.previewDecorations : []);
+        previewEnabled ? content.previewEdits ?? selectedEdits() : [], previewEnabled ? content.previewDecorations : []);
     }
     void preview(); place(editor);
     if (!mirrored && peer) peer.host.mirror(session, { ...peer.request, mirror: true, snapshot: { ...session } });
   }
   function comparison(rows = []) {
     get('comparison').replaceChildren();
-    get('comparison').classList.toggle('has-bold', rows.some(row => row.parts?.some(part => part.bold)));
     for (const row of rows) {
       const line = document.createElement('div');
       if (row.label) line.append(`${row.label}: `);
       for (const part of row.parts || []) {
         const span = document.createElement(part.changed ? 'mark' : 'span');
-        span.textContent = part.text;
+        if (part.changed && part.html !== part.pdf && /\s/u.test(part.text)) {
+          for (const text of part.text.match(/\r\n|\s|\S+/gu)) {
+            if (text.trim()) span.append(text);
+            else {
+              const blank = document.createElement('span');
+              blank.dataset.blank = /[\r\n]/.test(text) ? 'break' : 'space';
+              blank.textContent = text;
+              span.append(blank);
+            }
+          }
+        } else span.textContent = part.text;
+        if (part.vertical) { span.style.verticalAlign = part.vertical; span.style.fontSize = 'smaller'; }
         if (part.bold) span.style.fontWeight = 'bold';
         if (part.italic) span.style.fontStyle = 'italic';
         if (part.changed && part.source && session?.provider.selectComparison) {
@@ -622,14 +606,6 @@
       get('comparison').append(line);
     }
   }
-  function showNotice({ title = '', message: text, comparison: rows, anchor, layout }) {
-    if (layout?.host && layout.host !== window.ReplacementReview) return layout.host.showNotice({ title, message: text, comparison: rows, anchor, layout });
-    close(); panel.hidden = false; noticeLayout = { ...layout, anchor: layout?.anchor || anchor };
-    panel.classList.add('compact');
-    get('title').textContent = title; get('options').replaceChildren();
-    for (const name of ['switch', 'advance', 'expanded']) get(name).hidden = true;
-    comparison(rows); message(text || ''); controls(); get('prev').parentElement.hidden = true; place();
-  }
   function openForSelection(id, target, focusId, request) {
     if (session?.applying || session?.saving) return;
     if (session?.stale && session.provider.id === id && session.context.editor === target) return;
@@ -637,10 +613,10 @@
       const sameInteraction = request?.interactionId !== undefined && request.interactionId === session.context.request?.interactionId;
       // Selection synchronization after our own navigation is not a new review request.
       if (sameInteraction && target.getSelection()?.equalsRange(session.anchor)) { place(target); return; }
-      const previousSource = session.context.request?.notice?.source, source = request?.notice?.source;
-      const sameSelection = source && previousSource && ['index', 'start', 'end'].every(key => source[key] === previousSource[key]);
+      const sameItem = current() && (session.selection
+        ? session.selection === request?.snapshot?.selection : request?.candidateId === current().id);
       session.context.request = { ...session.context.request, ...request, side: session.context.request?.side };
-      if (sameInteraction && (sameSelection || session.provider.containsSelection?.(current(), request))) { place(target); return; }
+      if (sameItem || sameInteraction && session.provider.containsSelection?.(current(), request)) { place(target); return; }
       const at = !session.selection && request?.candidateId ? session.items.findIndex(item => item.id === focusId) : -1;
       if (at >= 0) { if (at !== session.position) { session.position = at; render(true); } else place(target); return; }
     }
@@ -689,7 +665,7 @@
           ? setTimeout(resolve, 0) : requestAnimationFrame(() => setTimeout(resolve, 0)));
         if (session !== saved) return;
         await result.apply?.();
-        await refreshAfterEdit(saved, result.priority, true);
+        await refreshAfterEdit(saved, true);
         return true;
       }
       const snapshot = saved.context.documentModel.snapshot;
@@ -709,7 +685,8 @@
   }
   function navigate(direction) {
     if (!valid() || session.applying) return;
-    const next = session.position + direction;
+    const [first, last] = session.selection?.queueRange ?? [session.position, session.position];
+    const next = (direction < 0 ? first : last) + direction;
     if (next >= 0 && next < session.items.length) {
       session.selection = undefined;
       session.position = next;
@@ -838,11 +815,14 @@
     returningToWindow = false;
     if (panel.hidden || returning || event.composedPath().includes(panel)) return;
     if (event.composedPath()[0].closest?.('.lightBulbWidget, [class*="codicon-gutter-lightbulb"], .action-widget, .monaco-menu')) return;
-    const position = session?.context.editor.getTargetAtClientPoint(event.clientX, event.clientY)?.position;
-    const api = session?.context.editor.getDomNode()?.ownerDocument.defaultView.monaco;
-    if (position && session.anchor && api?.Range.containsPosition(session.anchor, position)) return;
-    // Monaco must retain the selection on pointerdown so it can start a text drag.
+    const editor = session?.context.editor;
+    const position = editor?.getDomNode()?.contains(event.target) && editor.getTargetAtClientPoint(event.clientX, event.clientY)?.position;
+    // The selection can extend beyond the diff. Monaco needs it intact to start a text drag.
+    const selected = position && editor.getSelection();
+    if (selected && !selected.isEmpty() && selected.containsPosition(position)) return;
+    if (position && session.anchor && editor.getDomNode().ownerDocument.defaultView.monaco.Range.containsPosition(session.anchor, position)) return;
     close(true, false);
+    if (selected && !selected.isEmpty()) editor.setPosition(position, 'replacement-review-close');
   }, true);
   new ResizeObserver(queuePlace).observe(panel);
   window.addEventListener('resize', queuePlace);
@@ -853,13 +833,13 @@
   window.addEventListener('pagehide', () => { close(); view?.dispose(); for (const state of editorSuggestions.values()) state.dispose(); });
   window.ReplacementReview = {
     window,
-    open, openForSelection, switchSide, showNotice, close, bindSuggestions, refreshMenu: updateMenu,
+    open, openForSelection, switchSide, close, bindSuggestions, refreshMenu: updateMenu,
     mirror(saved, request) {
       if (session?.provider.id === saved.provider.id && session.context.editor === saved.context.editor && session.context.model === saved.context.model) {
         ++generation; clearTimeout(manualTimer);
         Object.assign(session, { items: saved.items, position: saved.position,
           choices: new Map(saved.choices), selection: saved.selection,
-          context: { ...saved.context, request }, stale: !!saved.stale, partial: !!saved.partial });
+          context: { ...saved.context, request }, stale: !!saved.stale });
         if (saved.stale) panelMoved = false;
         render(true, true);
       } else void open(saved.provider.id, saved.context.editor, saved.items[saved.position]?.id, saved.position, request);

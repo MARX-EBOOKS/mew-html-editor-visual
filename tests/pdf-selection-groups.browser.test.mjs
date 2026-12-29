@@ -61,27 +61,25 @@ test('Monaco popup groups selected word edges, keeps single characters within th
         window.PdfSelection = { locator, editor, interactionId: 0, selectionEnabled: true, savePreference() {}, refresh() {},
           clearReviewPointer() { marks.clearHighlights(true); },
           showReviewPointer(owner, items) {
-            const entries = locator.reviewLists.get(items)?.entries || items.map(item => item.pdfSource);
+            const entries = items.map(item => item.pdfSource);
             const hits = entries.map(entry => entry.index.range(target, entry.start, entry.end)).filter(Boolean);
             const result = marks.measureHighlights(scan, target, hits, hits[0]);
             marks.paintHighlight(scan, result.boxes, 'rgba(255,196,0,.5)', true);
             window.fixtureHighlighted = items;
           } };
         const base = locator.reviewItems(), start = starts[1] + cases[1].text.indexOf(query);
-        const notice = { html: query, pdf: replacement, source: { index, start, end: start + query.length } };
-        const data = locator.reviewItems({ request: { notice } }), item = data.selection;
-        const request = { notice, editor, model: editor.getModel(), pdf, side: 'pdf' };
+        window.PdfSelection.notice = { html: query, pdf: replacement, source: { index, start, end: start + query.length } };
+        const data = locator.selectionReview(), item = data.selection;
+        const request = { notice: window.PdfSelection.notice, editor, model: editor.getModel(), pdf, side: 'pdf' };
         window.fixtureReview = { editor, locator, index, original, expected, data, item, request,
           open: () => { editor.setSelection(editor.document.rangeAt(start, start + query.length, true));
-            return ReplacementReview.openForSelection('pdf-ocr', editor, item.id, request); } };
+            return PdfReviewProvider.openDifference(request); } };
         const previous = { candidates: index.candidates };
         for (const method of Object.keys(previous)) index[method] = () => { throw new Error(`selection recomputed ${method}`); };
         fixtureReview.restore = () => Object.assign(index, previous);
         editor.setSelection(editor.document.rangeAt(start, start + query.length, true));
         return { count: base.items.length, range: Array.from(item.queueRange), expected, selectedCount };
       }, { query, replacement, words, selectedCount });
-      // Let the provider's PDF/font identity poll observe this new fixture before opening review.
-      await page.waitForTimeout(550);
       if (query === 'W') {
         await page.evaluate(() => ReplacementReview.open('pdf-ocr', fixtureReview.editor,
           fixtureReview.data.items[fixtureReview.item.queueRange[0]].id, 0, { ...fixtureReview.request,
@@ -94,17 +92,19 @@ test('Monaco popup groups selected word edges, keeps single characters within th
       assert.equal(await page.evaluate(() => fixtureHighlighted.length), initial.selectedCount, query);
       assert.ok(await page.locator('.fixture-selected-context > div').count() >= initial.selectedCount,
         'every selected PDF text range is painted');
+      assert.equal(await popup.locator('[data-save]').textContent(), '替换&保存');
+      assert.ok((await popup.locator('[data-status]').textContent()).startsWith(`选区有 ${last - first + 1} 处差异`));
       await popup.locator('[data-next]').click();
-      const afterNext = first + 2;
+      const afterNext = last + 2;
       assert.equal(await popup.locator('[data-position]').textContent(), `${afterNext} / ${initial.count}`,
-        'next advances within the character batch');
+        'next skips all selected differences');
       await page.evaluate(() => { ReplacementReview.close(false, false); return fixtureReview.open(); });
       await popup.locator('[data-prev]').click();
       assert.equal(await popup.locator('[data-position]').textContent(), `${first} / ${initial.count}`, 'previous starts before the first diff in the selection');
       await page.evaluate(() => { ReplacementReview.close(false, false); return fixtureReview.open(); });
       if (await popup.locator('[data-apply]').getAttribute('aria-pressed') !== 'true') await popup.locator('[data-apply]').click();
       await page.waitForFunction(count => document.querySelectorAll('.monaco-editor .mew-review-current').length >= count,
-        initial.selectedCount, { timeout: 5000 }).catch(async error => {
+        1, { timeout: 5000 }).catch(async error => {
         console.log(JSON.stringify(await page.evaluate(() => ({ status: document.querySelector('[data-status]').textContent,
           preview: localStorage.getItem('mew-review-preview'), editor: fixtureReview.editor.getDomNode().getBoundingClientRect().toJSON(),
           marks: fixtureReview.editor.getModel().getAllDecorations().filter(mark => mark.options.inlineClassName?.includes('mew-review')).map(mark => ({ range: mark.range, name: mark.options.inlineClassName })),
@@ -121,7 +121,11 @@ test('Monaco popup groups selected word edges, keeps single characters within th
       });
       const nextLine = selectedCount === 1 ? 3 : 5;
       await page.waitForFunction(line => fixtureReview.editor.getSelection().startLineNumber === line
-        && !document.querySelector('.replacement-review [data-save]').disabled, nextLine, { timeout: 5000 });
+        && !document.querySelector('.replacement-review [data-save]').disabled, nextLine, { timeout: 5000 }).catch(async error => {
+          console.log(query, errors, await page.evaluate(() => [fixtureReview.editor.getSelection().startLineNumber,
+            document.querySelector('.replacement-review').innerText, PdfSelection.locator.completeReview().items.map(i => i.id)]));
+          throw error;
+        });
       assert.equal(await popup.isVisible(), true);
       assert.equal(await popup.locator('[data-status]').textContent(), '文字不一致');
       assert.equal(await readFile(path.join(fixture, 'a.html'), 'utf8'), initial.expected, 'one click replaces and saves only the selected group');

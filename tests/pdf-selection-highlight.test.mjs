@@ -28,7 +28,8 @@ test('a passage selection extends beyond an already mapped font fault', () => {
   source.prepare = () => [];
   const [location] = diff.findLocations({}, [{ index: source, start: 0, end: source.raw.length, text: source.raw, before: '', after: '' }]);
   assert.equal(location.entry.text, source.raw, 'a user selection must not be clipped to the known font range');
-  assert.equal(location.targets.map(item => item.text).join(''), source.raw.trimEnd());
+  // Decisions 34 and 41: an explicit selection preserves the original trailing newline.
+  assert.equal(location.targets.map(item => item.text).join(''), target.raw);
 });
 
 test('bounded PDF indexes retain physical page numbers and do not replace the whole-volume index', async () => {
@@ -86,7 +87,7 @@ test('prepared page extraction remains usable after a longer rendered mapping di
   index.connect([bounded, rendered], pdf);
   assert.equal(index.range(bounded, 20, 30).start, 20);
   index.connect([bounded], pdf);
-  assert.equal(index.targetConnections(bounded, false)[0], saved,
+  assert.equal(index.targetConnections(bounded)[0], saved,
     'closing or rebuilding the rendered layer must not discard extracted-page candidates');
   assert.equal(index.range(bounded, 20, 30).end, 30);
 });
@@ -101,9 +102,28 @@ test('context distinguishes repeated words and rejects ties or conflicting conte
 test('short indexed anchors agree with direct search at every block alignment', () => {
   const raw = 'x'.repeat(66000) + 'abcdefghijklmnopqrstuvwxyz0123456789';
   const index = new pdfApi.PdfConnections(testLocator, { raw });
-  for (let offset = 0; offset < 8; offset++) {
-    const needle = raw.slice(66000 + offset, 66024 + offset);
-    assert.deepEqual([...index.matches([needle], index.normalized, { anchors: true })], [...index.matches([needle])]);
+  for (const size of [12, 16, 24]) for (let offset = 0; offset < 8; offset++) {
+    const needle = raw.slice(66000 + offset, 66000 + offset + size);
+    assert.equal(index.queryText, index.normalized.text);
+    assert.deepEqual([...index.matchPositions(needle, { anchors: true })], Array.from(index.matches([needle]), hit => hit.start));
+  }
+});
+
+test('search shares normalized hits with highlighting without splitting whole Unicode words', () => {
+  const index = new pdfApi.PdfConnections(locator({ wholeWords: true }), { raw: 'x𠀀 𠀀 inter-\nnational' });
+  assert.deepEqual(Array.from(index.matches(['𠀀', 'INTERNATIONAL', 'international']), h => [h.start, h.end]), [[4, 6], [7, 22]]);
+  const hit = index.search({ text: 'international', before: '𠀀', after: '' });
+  assert.equal(index.raw.slice(hit.start, hit.end), 'inter-\nnational');
+  assert.equal(index.search({ text: '𠀀', before: '', after: '' }).start, 4);
+});
+
+test('compact search projects raw offsets and repeated context still rejects a tie', () => {
+  for (const copies of [1, 2]) {
+    const index = new pdfApi.PdfConnections(testLocator, { raw: 'intro some --- words ending. '.repeat(copies) });
+    const hit = index.search({ text: 'somewords', before: 'intro', after: 'ending.' });
+    if (copies === 1) assert.deepEqual([hit.start, hit.end], [6, 20]);
+    else assert.equal(hit, null);
+    assert.equal(index.matches(['somewords']).length, 0);
   }
 });
 
@@ -135,20 +155,22 @@ test('empty PDF counterparts retain their insertion position without a rendered-
 
 test('normalization preserves source offsets through ligatures and line hyphenation', () => {
   const raw = 'The Straße has a long inter-\nnational history.';
-  const hit = new pdfApi.PdfConnections(testLocator, { raw: raw }).search({ text: 'international', before: 'The Strasse has a long ', after: ' history.' });
+  // Decision 45 keeps ß distinct from ss, including the context used for text-only search.
+  const index = new pdfApi.PdfConnections(testLocator, { raw });
+  assert.equal(index.search({ text: 'international', before: 'The Strasse has a long ', after: ' history.' }), null);
+  const hit = index.search({ text: 'international', before: 'The Straße has a long ', after: ' history.' });
   assert.equal(raw.slice(hit.start, hit.end), 'inter-\nnational');
   assert.equal(new pdfApi.PdfConnections(testLocator, { raw: 'working work work' }).matches(['work']).length, 3);
 });
 
-test('incremental normalization preserves whitespace and Unicode offsets across complete lines', () => {
-  const pieces = ['Die Straße enthält eine ﬃ-Ligatur.\n\n', ' 𠀀 中文ſchrift und inter-\nnational.\n', '\n Letzte Zeile.'];
-  const expected = normalized(pieces.join(''));
-  const actual = { text: '', starts: [], ends: [] };
-  let base = 0;
-  for (const piece of pieces) { normalized(piece, actual, base); base += piece.length; }
-  assert.equal(actual.text, expected.text);
-  assert.deepEqual([...actual.starts], [...expected.starts]);
-  assert.deepEqual([...actual.ends], [...expected.ends]);
+test('page group normalization preserves raw Unicode and page-break offsets', () => {
+  const raw = ['Die Straße enthält eine ﬃ-Ligatur.\n', ' 𠀀 中文ſchrift und inter-', 'national.\n', ' Letzte Zeile.'].join('\n');
+  const { text, starts, ends } = normalized(raw);
+  assert.equal(text, 'die straße enthält eine ﬃ-ligatur. 𠀀 中文schrift und international. letzte zeile.');
+  for (const [word, expected] of [['𠀀', '𠀀'], ['schrift', 'ſchrift'], ['international', 'inter-\nnational'], ['. 𠀀', '.\n\n 𠀀']]) {
+    const at = text.indexOf(word);
+    assert.equal(raw.slice(starts[at], ends[at + word.length - 1]), expected);
+  }
 });
 
 test('partial words retain precise offsets and context resolves overlapping occurrences', () => {
@@ -325,7 +347,7 @@ test('selections include missing text at both boundaries in either direction', (
         assert.equal(pdf.slice(hit.start, hit.end), expected, `${selected}, reverse=${reverse}, marked=${marked}`);
         if (!reverse) {
           const notice = { html: selected, pdf: expected, source: { index: source, start: at, end: at + selected.length } };
-          const changes = pdfApi.reviewRanges(pdfApi.comparisonIndex(notice));
+          const changes = pdfApi.textDiff(selected, expected, true).reviewRanges;
           const edits = reviewCandidates(source, { changes, items: [{ sourceStart: at,
             sourceEnd: at + selected.length, comparison: notice, selection: true }] }).flatMap(item => item.options[0].edits);
           assert.equal(engineWindow.PdfSelectionDiff.applyTextEdits(html, edits), html.replace(selected, expected));
@@ -346,9 +368,9 @@ test('startup alignment maps a single damaged Chinese character without spaces o
   assert.equal(pdfText.slice(hit.start, hit.end), '劫');
   const reverse = html.range(pdf, hit.start, hit.end, true);
   assert.equal(raw.slice(reverse.start, reverse.end), '動');
-  const cached = html.targetConnections(pdf, false);
+  const cached = html.targetConnections(pdf);
   html.connect(pdf);
-  assert.equal(html.targetConnections(pdf, false), cached, 'prepared scope reuses its existing mappings');
+  assert.equal(html.targetConnections(pdf), cached, 'prepared scope reuses its existing mappings');
 });
 
 test('connections reuse whole-text indexes and alignments while respecting partial-range boundaries', () => {
@@ -360,7 +382,7 @@ test('connections reuse whole-text indexes and alignments while respecting parti
   assert.equal(connection.html, raw);
   assert.equal(connection.pdf, raw);
   assert.equal(html.remember(0, raw.length, pdf, hit), connection);
-  assert.equal(html.targetConnections(pdf, false).length, 1, 'the same alignment is not stored twice');
+  assert.equal(html.targetConnections(pdf).length, 1, 'the same alignment is not stored twice');
 
   const partial = html.remember(0, 6, pdf, { start: 0, end: 6 });
   assert.equal(partial.html, 'alpha-', 'a selection ending before the newline retains its hyphen');
@@ -369,21 +391,25 @@ test('connections reuse whole-text indexes and alignments while respecting parti
 
 
 test('failed page preparation is cached until the source or PDF layer changes', () => {
-  let searches = 0;
-  // Count preparation searches, including failed target lookups.
-  const api = engine(), countedLocator = new api.PdfLocator({}, { document: { createElement: () => ({}) } }), matches = api.PdfConnections.prototype.matches;
-  api.PdfConnections.prototype.matches = function (...args) { searches++; return matches.apply(this, args); };
-  const index = raw => new api.PdfConnections(countedLocator, raw);
+  let reads = 0;
+  const api = engine(), countedLocator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const index = raw => {
+    const page = new api.PdfConnections(countedLocator, raw), normalized = page.normalized;
+    Object.defineProperty(page, 'normalized', { get() { reads++; return normalized; } });
+    return page;
+  };
   const html = index('Completely revised unsaved HTML with no shared text.'), pdf = index('Original PDF passage whose wording is unrelated.');
-  assert.equal(html.connect(pdf), null);
-  const initial = searches;
-  for (let i = 0; i < 20; i++) assert.equal(html.connect(pdf), null);
-  assert.equal(searches, initial, 'failed preparation must not repeat on every selection');
+  html.connect(pdf);
+  assert.equal(html.targetConnections(pdf).length, 0);
+  const initial = reads;
+  assert.ok(initial > 0);
+  for (let i = 0; i < 20; i++) { html.connect(pdf); assert.equal(html.targetConnections(pdf).length, 0); }
+  assert.equal(reads, initial, 'failed preparation must not repeat on every selection');
   index(html.raw + ' More edits.').connect(pdf);
-  assert.ok(searches > initial, 'new source index retries preparation');
-  const changed = searches;
+  assert.ok(reads > initial, 'new source index retries preparation');
+  const changed = reads;
   html.connect(index(pdf.raw));
-  assert.ok(searches > changed, 'rebuilt PDF layer retries preparation');
+  assert.ok(reads > changed, 'rebuilt PDF layer retries preparation');
 });
 
 test('partial selection mappings stay inside the selection instead of highlighting words later on the page', () => {

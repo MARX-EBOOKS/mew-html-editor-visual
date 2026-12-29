@@ -532,6 +532,7 @@
         container: frameId("stage"), viewer: frameId("viewer"), eventBus, linkService: pdfLinkService,
         imageResourcesPath: "/vendor/pdfjs/web/images/", imagesRightClickMinSize: 1
       });
+      window.PdfSelection?.attachViewer(pdfViewer);
       pdfLinkService.setViewer(pdfViewer); scrollMode = viewerModule.ScrollMode;
       eventBus.on("pagesinit", () => {
         for (let i = 0; i < pdfViewer.pagesCount; i++) {
@@ -772,7 +773,7 @@
     byId, editorScale: () => editorScale, isDark: () => body.classList.contains("dark"),
     getVisualDocument: () => visualFrame.contentDocument,
     getPdfViewer: () => pdfViewer,
-    getSourceEditor: workbench => listeners?.sourceEditor(workbench),
+    getSourceEditor: () => listeners?.sourceEditor(),
     getPdfSourcePages: () => (pdfPageLabels || []).flatMap((label, index) => {
       const text = String(label).trim(), number = Number(text);
       const page = Number.isSafeInteger(number) ? number : text;
