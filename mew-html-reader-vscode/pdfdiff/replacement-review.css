@@ -18,7 +18,7 @@ body.dark{--mew-review-accent:#3994bc;--mew-review-highlight:#3994bc26;--mew-rev
 .mew-pdf-review-pointer.mew-pdf-default-highlight>div,
 .mew-pdf-selection-highlight:not(.mew-pdf-review-pointer)>div.mew-pdf-missing-caret{background:var(--mew-review-highlight)!important;box-shadow:inset 0 -1px var(--mew-review-accent)}
 .replacement-review [data-comparison]{display:flex;flex-direction:column;flex-shrink:1;min-height:0;max-height:50vh;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;gap:8px}
-.replacement-review [data-comparison]>div{min-height:0;overflow:auto}
+.replacement-review [data-comparison]>div{min-height:0;overflow:auto;font-weight:420;-webkit-text-stroke:.2px currentColor}
 :is(body,body.dark) .replacement-review,:is(body,body.dark) .replacement-review [data-comparison]>div{
   scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted,#888) 35%,transparent) transparent;
   @supports selector(::-webkit-scrollbar){scrollbar-width:auto;scrollbar-color:auto}
@@ -52,12 +52,23 @@ body.dark .replacement-review{background:var(--vscode-editorWidget-background,#2
 .topActions #replacementMenu>.menuPanel{position:static;box-shadow:none;min-width:0;max-height:none}
 body>header #replacementFeatures .review-feature>button{border:0;background:transparent;box-shadow:none;text-align:left}
 body>header #replacementFeatures .review-feature>button:hover{background:var(--line)}
-.replacement-review.compact{padding:6px 8px;font-size:12px}
+.replacement-review.compact{padding:8px 10px;font-size:12px;border-radius:8px;box-shadow:0 4px 16px #0003}
 .replacement-review.compact [data-title],.replacement-review.compact [data-options]{display:none}
 .replacement-review.compact .review-heading{gap:6px;justify-content:flex-end}
 .replacement-review.compact [data-position]{margin-right:auto}
-.replacement-review.compact [data-comparison]{font:12px/1.45 sans-serif}
-.replacement-review.compact .review-controls{margin:5px 0 0;gap:5px}
+.replacement-review.compact [data-comparison]{font:12px/1.6 sans-serif;gap:6px;margin-block:6px 3px}
+.replacement-review.compact [data-comparison]:empty{display:none}
+.replacement-review [data-comparison]>div[data-source]{padding-left:38px;min-height:1.6em}
+.replacement-review [data-comparison] [data-source]>strong{
+  float:left;position:sticky;top:2px;margin:2px 0 0 -38px;box-sizing:border-box;width:33px;text-align:center;padding:0;white-space:nowrap;
+  font:500 10px/15px "Segoe UI",sans-serif;-webkit-text-stroke:0;border-radius:3px;
+  background:var(--vscode-editorInlayHint-background,color-mix(in srgb,var(--muted,currentColor) 7%,transparent));
+  color:var(--vscode-editorInlayHint-foreground,var(--muted,inherit))
+}
+body:is(.dark,.vscode-dark) .replacement-review [data-comparison] [data-source]>strong{
+  color:color-mix(in srgb,var(--vscode-editorInlayHint-foreground,var(--muted,currentColor)) 45%,currentColor)
+}
+.replacement-review.compact .review-controls{margin:6px 0 0;gap:6px}
 .replacement-review.compact button{padding:2px 6px}
 .mew-review-suggestions .action-widget{font-size:12px;padding:2px;max-width:min(320px,60vw)}
 .mew-review-suggestions .action-widget .title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

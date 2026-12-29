@@ -99,7 +99,9 @@ test('a line-end candidate keeps its exact PDF counterpart on a rebuilt text lay
   assert.equal(item.group.edits, undefined);
 
   const layer = new PdfConnections(locator, { raw, layer: {} });
-  const [{ targets }] = locator.findLocations(pdf, [source.candidateEntry(item)], true, [{ number: 2, index: layer }]);
+  locator.environment.getVisiblePages = () => assert.fail('a known PDF range must not read visible layers');
+  source.getDifferences = source.range = () => assert.fail('a known PDF range must not rebuild or search connections');
+  const [{ targets }] = locator.findLocations(pdf, [source.candidateEntry(item)], true);
   assert.equal(targets.length, 1);
   assert.equal(targets[0].pageNumber, 2);
   const { hits: [hit] } = layer.locateLayer([], targets);

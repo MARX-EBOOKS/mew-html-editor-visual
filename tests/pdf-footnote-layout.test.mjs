@@ -602,3 +602,100 @@ for (const [page, heading, date, noise, scanned, letter] of [
   assert.equal(missing.length, 0);
   assert.deepEqual(Array.from(items, ({ comparison: c }) => [c.html, c.pdf]), [['1', letter]]);
 });
+
+test('ME38-105 keeps short OCR errors local at either edge and between passages', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const head = 'Bei seiner Schwäche und seinen 75 Jahren wäre das sehr ernst.\n';
+  const tail = '\nHier beginnt der nächste vollständige Absatz.';
+  for (const [left, right] of [['', tail], [head, tail], [head, '']]) {
+    for (const [html, pdf] of [
+      ['5 Kellergeschoß\n6 Abflußrohre', '- 6 Kellergeschoß - eAbflußrohre'],
+      ['A Kellergeschoß\nB Abflußrohre', '- B Kellergeschoß - eAbflußrohre'],
+      ['Kellergeschoß\nAbflußrohre', 'Keilergeschoß Abfiußrohre'],
+      ['Kellergeschoß\nAbflußrohre', '']
+    ]) {
+      const source = new api.PdfConnections(locator, left + html + right), raw = left + pdf + right;
+      const page = new api.PdfConnections(locator, { raw, sourcePages: [135],
+        pages: [{ start: 0, end: raw.length, parts: [], breaks: [left.length, left.length + pdf.length] }] });
+      const { items, missing } = source.getDifferences([page]);
+      assert.deepEqual(Array.from(missing, i => i.comparison.html), pdf ? [] : [html], raw);
+      if (!pdf) continue;
+      assert.ok(items.length && items.every(i => source.candidateEdits(i).length), raw);
+      for (const word of ['Kellergeschoß', 'Abflußrohre']) {
+        const start = source.raw.indexOf(word), end = start + word.length;
+        const hit = source.range(page, start, end);
+        assert.ok(hit, raw);
+        const back = source.range(page, hit.start, hit.end, true);
+        assert.deepEqual([back.start, back.end], [start, end], raw);
+      }
+    }
+  }
+});
+
+test('unrelated PDF blocks leave only the absent paragraph missing beside a joined OCR line', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const main = 'Diese vollständige Zeile enthält genug gemeinsame Zeichen.\n';
+  const absent = 'Tatsächlich fehlender Absatz';
+  const source = new api.PdfConnections(locator, main + 'Kellergeschoß\nAbflußrohre\n' + absent);
+  const printed = main + 'Keilergeschoß Abfiußrohre\n', raw = printed + 'XXXXXXXXXXXX';
+  const page = new api.PdfConnections(locator, { raw, sourcePages: [1],
+    pages: [{ parts: [], start: 0, end: raw.length, breaks: [main.length, printed.length] }] });
+  const { items, missing } = source.getDifferences([page]);
+  assert.deepEqual(Array.from(missing, i => i.comparison.html.trim()), [absent]);
+  assert.equal(source.candidateEdits(missing[0]).length, 0);
+  assert.equal(items.filter(i => !i.missing && i.comparison.pdf === 'i').length, 2);
+});
+
+test('word refinement releases a displaced token when a longer match crosses it', () => {
+  for (const [html, pdf] of [
+    ['5 kellergeschoß 6 abflußrohre', '- 6 kellergeschoß - eabflußrohre'],
+    ['a kellergeschoß b abflußrohre', '- b keilergeschoß - eabflußrohre']
+  ]) {
+    const path = api.diffIndex.words(html, pdf);
+    assert.ok(path.align(128, true, true));
+    assert.equal(path.parts.map(p => p.html).join(''), html);
+    assert.equal(path.parts.map(p => p.pdf).join(''), pdf);
+    assert.ok(path.parts.some(p => !p.changed && p.html.includes('lergeschoß')));
+    assert.ok(path.parts.some(p => !p.changed && p.html.includes('abflußrohre')));
+  }
+});
+
+test('ME38-289 and ME08-385 keep local errors and real omissions separate on a shared OCR row', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const body = 'Sehr gut ist, daß Constans vom Ministerium des Innern fortgejagt, der Kerl wollte';
+  const first = '1 Stanislaw Padlewski', second = '2 gute, schlechte oder unbedeutende';
+  const notes = ['<a id="F3" href="#ZF3">3</a> auf der Höhe', '<a id="F4" href="#ZF4">4</a> des „Kapitals“'];
+  const scan = '-3 auf der Höhe-* des „Kapitals*';
+  for (const [lines, ocr, changes, absent, newRow] of [
+    [notes, scan, [['4', '*'], ['“', '*']]],
+    [[...notes, '5 von der Höhe'], '-3 auf der Höhc-* dcs „KapitaIs*',
+      [['e', 'c'], ['4', '*'], ['e', 'c'], ['l', 'I'], ['“', '*']], '5 von der Höhe'],
+    [['1 Schrecken vor der Leere', '2 siehe vorl. Band, S. 176–193'], 'Strecken vor der Leere —a siehe vorl. Band, S» 176” 193',
+      [['ch', 't'], ['2', '—a'], ['.', '»'], ['–', '” ']], '1', true],
+    [['Alpha Beta Omega', 'Gamma Delta Theta'], ' Aipha Bcta Omcga Gcmma Deita Thetx',
+      [['l', 'i'], ['e', 'c'], ['e', 'c'], ['a', 'c'], ['l', 'i'], ['a', 'x']]],
+    [notes, '-3 auf der Höhe', [], '4 des „Kapitals“'],
+    [notes, '', [], '3 auf der Höhe\n\r\n4 des „Kapitals“'],
+    [notes, scan + '\n' + scan, [], '3 auf der Höhe\n\r\n4 des „Kapitals“']
+  ]) {
+    const html = [body, first, second, ...lines].map(line => '<p>' + line + '</p>').join('\r\n');
+    const source = new api.PdfConnections(locator, html);
+    const raw = body + '\n' + first + '-' + second + (newRow ? '\n' : '') + ocr + '\n19 Marx/Engel». Werke, Bd. 38\n';
+    const breaks = [body.length + 1];
+    if (newRow) breaks.push(raw.indexOf(ocr));
+    const page = new api.PdfConnections(locator, { raw, sourcePages: [319],
+      pages: [{ number: 319, start: 0, end: raw.length - 1, breaks, parts: [] }] });
+    const { items, missing } = source.getDifferences([page]);
+    assert.deepEqual(Array.from(missing, i => i.comparison.html.trim()), absent ? [absent] : [], ocr);
+    const edits = items.filter(i => !i.missing);
+    assert.deepEqual(Array.from(edits, i => [i.comparison.html, i.comparison.pdf]), changes, ocr);
+    for (const item of missing) assert.equal(source.candidateEdits(item).length, 0);
+    if (ocr !== scan) continue;
+    const start = source.raw.indexOf('3 auf'), end = source.raw.trimEnd().length;
+    const hit = source.range(page, start, end), back = source.range(page, hit.start, hit.end, true);
+    assert.equal(raw.slice(hit.start, hit.end), scan.slice(1));
+    assert.deepEqual([back.start, back.end], [start, end]);
+    assert.equal(api.applyTextEdits(html, edits.flatMap(item => source.candidateEdits(item))),
+      html.replace('>4</a>', '>*</a>').replace('Kapitals“', 'Kapitals*'));
+  }
+});

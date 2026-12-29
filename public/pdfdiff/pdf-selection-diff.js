@@ -181,6 +181,23 @@ class diffIndex {
     let a = 0, b = 0;
     for (let i = 0; i <= parts.length; i++) {
       const span = parts[i], anchor = span?.changed ? parts[i + 1] : span;
+      // A short match between larger edits may pin a token to the wrong occurrence.
+      // Let the character diff place it together with both neighbouring edits.
+      const next = parts[i + 2];
+      if (span?.changed && next?.changed && next.end - a + next.targetEnd - b <= 128
+        && anchor.html.trim().length < Math.abs(span.html.length - span.pdf.length)) {
+        const joint = localTextDiff(this.html.slice(a, next.end), this.pdf.slice(b, next.targetEnd), true, 128);
+        const size = anchor.html.trim().length;
+        if (joint.parts.some(p => !p.changed && p.html.trim().length > size &&
+          (a + p.start < span.end && b + p.targetEnd > next.targetStart ||
+           b + p.targetStart < span.targetEnd && a + p.end > next.start))) {
+          for (const p of joint.parts) this.appendPart(p.html, p.pdf, p.changed);
+          this.distance += joint.distance;
+          a = next.end; b = next.targetEnd;
+          i += 2;
+          continue;
+        }
+      }
       // An insertion may share its first punctuation with the next token.
       if (span?.changed && !span.html && (a < span.start && span.pdf.endsWith(parts[i - 1].html) || span.pdf[0] === anchor?.html[0])) continue;
       // A number attached to a word on only one side cannot pin the character path.
@@ -199,8 +216,12 @@ class diffIndex {
     const last = this.parts.at(-1), previous = this.parts.at(-2);
     const blank = (html, pdf) => (html || pdf) && !html.trim() && !pdf.trim();
     const lettered = /[\p{L}\p{N}]/u;
-    const separate = !joinSpaces && changed && last?.changed && (blank(last.html, last.pdf) && lettered.test(html + pdf)
-      || blank(html, pdf) && lettered.test(last.html + last.pdf));
+    // A substitution between ignored separators is not part of the next correction.
+    const separator = (a, b) => !a.trim() && !significantText(b);
+    const separate = changed && last?.changed && (html && pdf && last.html && last.pdf &&
+      separator(last.html, last.pdf) !== separator(html, pdf)
+      || !joinSpaces && (blank(last.html, last.pdf) && lettered.test(html + pdf)
+        || blank(html, pdf) && lettered.test(last.html + last.pdf)));
     if (changed && !pdf && last?.changed === false && previous?.changed && !previous.pdf && /^[\p{L}\p{N}]+$/u.test(last.html) && html.endsWith(last.html)) {
       previous.end += html.length; previous.html = this.html.slice(previous.start, previous.end);
       last.start += html.length; last.end += html.length;
@@ -209,7 +230,7 @@ class diffIndex {
       last.end += html.length; last.targetEnd += pdf.length;
     } else this.cut((last?.end ?? 0) + html.length, (last?.targetEnd ?? 0) + pdf.length, changed);
   }
-  mapRange(start, end, reverse, marked) {
+  mapRange(start, end, reverse, marked, sharedOnly = false) {
     const [begin, stop, mappedBegin, mappedEnd] = reverse ? reverseRangeKeys : forwardRangeKeys;
     const a = start - this[begin], b = end - this[begin], base = this[mappedBegin], ranges = this.parts;
     if (!reverse && (marked || a === b)) {
@@ -218,6 +239,7 @@ class diffIndex {
     }
     let low = lowerBound(ranges, a, span => span[stop]), high = lowerBound(ranges, b + 1, span => span[begin]) - 1;
     const touches = span => {
+      if (sharedOnly) return !span.changed && /[\p{L}\p{N}]/u.test(this.html.slice(Math.max(a, span.start), Math.min(b, span.end)));
       const empty = span[begin] === span[stop];
       if (a === b) return span.changed && (empty || marked && !(reverse ? span.pdf : span.html).trim());
       return span[stop] > a && span[begin] < b || empty && significantText(reverse ? span.html : span.pdf);

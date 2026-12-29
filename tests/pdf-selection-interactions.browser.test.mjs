@@ -33,6 +33,8 @@ for (const split of [false, true]) test(`${split ? 'split windows' : 'combined w
       editor.on('pageerror', error => errors.push(error.message));
     }
     await reader.waitForFunction(() => PdfSelection.editor?.getModel()?.getValue().includes('Alpha Wording'));
+    // The reader attaches its PDF.js viewer asynchronously. Install the fixture after that attachment.
+    await reader.waitForFunction(() => !!ReaderUI.getPdfViewer());
     await reader.evaluate(async () => {
       const editor = PdfSelection.editor, locator = PdfSelection.locator;
       const text = locator.editorSourceIndex(editor.document).raw.replaceAll('Wording', 'Vording');

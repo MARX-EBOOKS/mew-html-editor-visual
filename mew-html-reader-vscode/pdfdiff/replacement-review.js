@@ -659,7 +659,12 @@ if (typeof module === 'object' && module.exports) {
     get('comparison').replaceChildren();
     for (const row of rows) {
       const line = document.createElement('div');
-      if (row.label) line.append(`${row.label}: `);
+      if (row.label) {
+        const label = document.createElement('strong');
+        line.dataset.source = row.label;
+        label.textContent = `${row.label}: `;
+        line.append(label);
+      }
       for (const part of row.parts || []) {
         const span = document.createElement(part.changed ? 'mark' : 'span');
         if (part.changed && part.html !== part.pdf && /\s/u.test(part.text)) {

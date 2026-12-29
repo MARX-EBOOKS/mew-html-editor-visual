@@ -340,12 +340,12 @@ class PdfLocator {
         end = Math.max(end, sourceEnd);
       }
     }
-    const showRaw = this.textEnabled && !missing && html !== pdf, showAll = explicit || notice.showAll;
+    const showRaw = this.textEnabled && !missing && (textChanged || html !== pdf), showAll = explicit || notice.showAll;
     const count = text.length + fontRanges.length;
     if (!count && !showAll && !showRaw && !missing) return data;
     const { diffIndex, lowerBound, clippedChange, queueStart } = window.PdfSelectionDiff;
     if (missing) ({ start, end } = source);
-    const expanded = start !== source.start || end !== source.end;
+    const expanded = start !== source.start || end !== source.end || textChanged && html === pdf && !missing;
     if (expanded) html = index.raw.slice(start, end);
     const changes = missing ? [] : text.map(item => clippedChange(item, start, end));
     const [change] = changes;
@@ -359,7 +359,7 @@ class PdfLocator {
       }
     } else if (!missing && (!target || expanded)) {
       const page = index.prepared?.full || text[0]?.pdfRange?.index || fontRanges[0]?.pdfRange?.index;
-      const hit = page && index.range(page, start, end);
+      const hit = page && index.range(page, start, end, false, undefined, true);
       if (hit) {
         target = { index: page, start: hit.start, end: hit.end };
         if (expanded) pdf = page.raw.slice(hit.start, hit.end);
@@ -379,7 +379,32 @@ class PdfLocator {
     const result = { ...data, item: selection, selection };
     Object.defineProperty(notice, 'review', { value: result, configurable: true });
     if (selection.readOnly) return result;
-    const members = index.selectionCandidates(selection, single);
+    const members = [];
+    const member = sourceStart => index.reviewItem({ sourceStart, sourceEnd: sourceStart + html.length, changes, comparison });
+    if (!changes.length) members.push(selection);
+    else if (single) {
+      const offset = start - single.sourceStart;
+      const reuse = offset === 0 && end === single.sourceEnd && changes[0].pdf === changes[0].raw;
+      for (const item of single.group.items) {
+        if (item === single) members.push(selection);
+        else members.push(reuse ? item : member(item.sourceStart + offset));
+      }
+    } else {
+      const matchesChanges = (from, to) => {
+        let seen = 0;
+        for (const i of index.differencesIn(from, to)) {
+          const item = index.items[i], expected = changes[seen++];
+          if (item.missing || !expected) return false;
+          const part = clippedChange(item, from, to);
+          if (!part || part.start !== expected.start || part.end !== expected.end || part.raw !== expected.raw) return false;
+        }
+        return seen === changes.length;
+      };
+      for (const at of index.matchPositions(html, { text: index.raw })) {
+        if (at === start) members.push(selection);
+        else if (matchesChanges(at, at + html.length)) members.push(member(at));
+      }
+    }
     // Full ranges share their batch. A clipped range applies only to the selection.
     const formats = [...new Set(fontRanges.map(range => range.group?.items ?? range))].flat();
     for (const format of formats) if (format.sourceStart !== start || format.sourceEnd !== end) {
@@ -423,87 +448,83 @@ class PdfLocator {
     return index;
   }
   findLocations(pdf, entries, visibleOnly = false, visible) {
-    const { lowerBound, missingAt } = window.PdfSelectionDiff, scope = this.environment.getSourcePages?.(), full = this.getDocumentIndex(pdf, scope);
-    visible ??= this.environment.getVisiblePages?.() || [];
-    const numbers = new Map(), locations = [];
-    for (const { index, number } of visible) if (index) numbers.set(index, number);
-    const search = full ? [full, ...numbers.keys()] : [...numbers.keys()];
-    let data;
-    for (const originalEntry of entries) {
-      const { index: source, pdfRange, start, end, marked } = originalEntry;
-      const page = pdfRange?.index, pageNumber = page?.number ?? page?.sourcePages?.[0] ?? numbers.get(page);
-      const exact = page && (page.pages || pageNumber !== undefined);
+    const { lowerBound, missingAt, pageRange } = window.PdfSelectionDiff, scope = this.environment.getSourcePages?.(), full = this.getDocumentIndex(pdf, scope);
+    const locations = [];
+    let search, data;
+    for (const entry of entries) {
+      const { index: source, pdfRange, start, end, marked } = entry, page = pdfRange?.index;
+      // A prepared candidate already identifies the page, even when its text layer is offscreen.
+      if (page?.pages || page?.number != null || page?.sourcePages?.length) { add(entry, page, pdfRange); continue; }
+      if (!source) { add(entry, full, !visibleOnly && full?.search(entry)); continue; }
+      visible ??= this.environment.getVisiblePages?.() || [];
+      if (page && visible.some(view => view.index === page)) { add(entry, page, pdfRange); continue; }
+      search ??= [full, ...visible.map(view => view.index)].filter(Boolean);
+      if (data?.index !== source) data = source.getDifferences(search, { mappingOnly: true });
+      const missing = data.items.missing ?? [];
+      const absent = this.textEnabled && missing.length > 0 && (marked || start < end) && missingAt(missing, start, end);
       let fragments;
-      if (!exact && source && source !== data?.index) data = source.getDifferences(search, { mappingOnly: true });
-      const missing = data?.items.missing ?? [];
-      if (!exact && source && start < end) {
+      if (start < end && (marked || !absent)) {
         const parts = full && data.passages?.filter(pair => pair.start < end && pair.end > start);
         const split = marked || visibleOnly || parts?.some(({ targetStart }, i) => i && (parts[i - 1].targetStart > targetStart
           || /\S/u.test(full.raw.slice(parts[i - 1].targetEnd, targetStart))));
         const pairs = parts?.length ? parts : data.connections;
-        if (split && pairs?.length && !pairs.some(pair => pair.start <= start && pair.end >= end)
-          && (marked || !this.textEnabled || !missingAt(missing, start, end))) {
-          fragments = [];
-          for (const group of [pairs, missing]) for (const range of group) {
-            const from = Math.max(start, range.sourceStart ?? range.start), to = Math.min(end, range.sourceEnd ?? range.end);
-            if (from < to) fragments.push(source.entry(from, to, marked));
+        if (split && pairs?.length && !pairs.some(pair => pair.start <= start && pair.end >= end)) {
+          const groups = this.textEnabled && !absent ? [pairs] : [pairs, missing];
+          for (const group of groups) for (const range of group) {
+            const a = Math.max(start, range.sourceStart ?? range.start), b = Math.min(end, range.sourceEnd ?? range.end);
+            if (a < b) (fragments ??= []).push(source.entry(a, b, marked));
           }
         }
       }
-      for (const entry of fragments?.length ? fragments.sort((a, b) => a.start - b.start) : [originalEntry]) {
-        const absent = !exact && source && this.textEnabled && (entry.marked || entry.start < entry.end)
-          && missingAt(missing, entry.start, entry.end);
-        const single = absent && (marked || entry.start >= absent.sourceStart && entry.end <= absent.sourceEnd);
-        const { start, end } = single ? absent.pdfSource : entry;
-        let index = full, hit;
-        if (exact) { index = page; hit = pdfRange; }
-        else if (absent) hit = full?.pages && absent.comparison.anchor;
-        else if (!source) hit = !visibleOnly && full?.search(entry);
-        else for (const target of search) {
+      for (const part of fragments?.sort((a, b) => a.start - b.start) ?? [entry]) {
+        const gap = fragments && absent ? missingAt(missing, part.start, part.end) : absent;
+        if (gap) { add(part, full, full?.pages && gap.comparison.anchor, gap); continue; }
+        let index, hit;
+        for (const target of search) {
           if (full && source.connections.get(target)?.entry) continue;
-          const found = source.range(target, start, end, false, undefined, true);
+          const found = source.range(target, part.start, part.end, false, undefined, marked || part.start === part.end);
           if (!found || hit && found.approximate) continue;
           hit = found; index = target;
           if (!hit.approximate) break;
         }
-        if (!hit && !absent) { locations.push({ entry, targets: [], queries: source ? [] : [entry.text] }); continue; }
-        const span = source && { index: source, start, end };
-        if (span && entry.marked && entry.id) span.candidateId = single ? absent.id : entry.id;
-        const counterpart = hit ? index.raw.slice(hit.start, hit.end) : '';
-        const difference = absent ? source.missingText(span) : entry.difference
-          || (hit.approximate || entry.text !== counterpart ? { html: entry.text, pdf: counterpart } : null);
-        const number = exact ? pageNumber : numbers.get(index), targets = [], caret = hit?.start === hit?.end;
-        const targetPages = !hit ? visible : index.pages || [{ number, start: 0, end: index.raw.length, parts: index.parts }];
-        const from = hit && index.pages ? lowerBound(targetPages, hit.start, page => page.end) : 0;
-        for (let at = from; at < targetPages.length; at++) {
-          const page = targetPages[at];
-          if (hit && page.start > hit.end) break;
-          if (absent) {
-            const range = hit ? source.missingRange(index, start, end, absent.comparison, page)
-              : page.index?.raw.trim() && source.missingRange(page.index, start, end, absent.comparison);
-            if (range) targets.push({ pageNumber: page.number, range, start, end, marked: true, source: span, difference, text: counterpart,
-              ...(hit && { item: page.parts[lowerBound(page.parts, hit.start, part => part.end)]?.item }) });
-            continue;
-          }
-          const a = Math.max(hit.start, page.start), b = Math.min(hit.end, page.end);
-          if (a > b || a === b && !caret) continue;
-          const wholeHit = a === hit.start && b === hit.end;
-          const back = entry.marked || wholeHit ? entry : source?.range(index, a, b, true, hit.connection);
-          targets.push({ pageNumber: page.number, item: page.parts[lowerBound(page.parts, a + 1, part => part.end)]?.item,
-            text: index.raw.slice(a, b), marked: entry.marked, difference,
-            ...(!source && { before: index.raw.slice(Math.max(page.start, a - 160), a), after: index.raw.slice(b, Math.min(page.end, b + 160)) }),
-            range: { start: a - page.start, end: b - page.start }, pageText: index.raw.slice(page.start, page.end),
-            ...(difference && span && { source: span }),
-            ...((back || caret) && { index: source, start: back?.start ?? start, end: back?.end ?? end }) });
-        }
-        const notice = single && !targets.length && entry.start < entry.end && !entry.id
-          ? { ...source.missingText(entry), source: { index: source, start: entry.start, end: entry.end } }
-          : (absent || entry.marked) && difference && { ...difference, source: span, ...(pdfRange && { target: pdfRange }) };
-        locations.push({ entry, targets, notice, ...(absent ? { queries: [] } : { approximate: hit.approximate }) });
+        add(part, index, hit);
       }
     }
     if (visibleOnly || full || locations.every(hit => hit.targets.length && !hit.approximate)) return locations;
     return this.indexDocument(pdf, scope).then(index => index ? this.findLocations(pdf, entries) : locations);
+
+    function add(entry, index, hit, absent) {
+      const { index: source, marked, pdfRange } = entry, targets = [];
+      if (!hit && !absent) return locations.push({ entry, targets, queries: source ? [] : [entry.text] });
+      const single = absent && (marked || entry.start >= absent.sourceStart && entry.end <= absent.sourceEnd);
+      const { start, end } = single ? absent.pdfSource : entry;
+      const span = source && { index: source, start, end };
+      if (span && marked && entry.id) span.candidateId = single ? absent.id : entry.id;
+      const counterpart = hit ? index.raw.slice(hit.start, hit.end) : '';
+      const difference = absent ? source.missingText(span) : entry.difference
+        || (hit.approximate || entry.text !== counterpart ? { html: entry.text, pdf: counterpart } : null);
+      const pages = !hit ? visible : index.pages || [{ number: index.number ?? index.sourcePages?.[0] ?? visible?.find(view => view.index === index)?.number,
+        start: 0, end: index.raw.length, parts: index.parts }];
+      const from = hit && index.pages ? lowerBound(pages, hit.start, page => page.end) : 0;
+      for (let at = from; at < pages.length; at++) {
+        const page = pages[at];
+        if (hit && page.start > hit.end) break;
+        const range = hit ? pageRange(hit, page) : page.index?.raw.trim() && source.missingRange(page.index, start, end, absent.comparison);
+        if (!range) continue;
+        const offset = page.start ?? 0, a = range.start + offset, b = range.end + offset;
+        const whole = absent || a === hit.start && b === hit.end;
+        const back = marked || whole ? span : source?.range(index, a, b, true, hit.connection);
+        targets.push({ pageNumber: page.number, range, marked: !!absent || marked, difference,
+          item: hit && page.parts?.[lowerBound(page.parts, absent ? hit.start : a + 1, part => part.end)]?.item,
+          text: whole ? counterpart : index.raw.slice(a, b), pageText: absent ? undefined : index.raw.slice(page.start, page.end),
+          ...(!source && { before: index.raw.slice(Math.max(page.start, a - 160), a), after: index.raw.slice(b, Math.min(page.end, b + 160)) }),
+          ...(difference && span && { source: span }), ...(back && { index: source, start: back.start, end: back.end }) });
+      }
+      const notice = single && !targets.length && entry.start < entry.end && !entry.id
+        ? { ...source.missingText(entry), source: { index: source, start: entry.start, end: entry.end } }
+        : (absent || marked) && difference && { ...difference, source: span, ...(pdfRange && { target: pdfRange }) };
+      locations.push({ entry, targets, notice, ...(absent ? { queries: [] } : { approximate: hit.approximate }) });
+    }
   }
   reviewAnchors(entries, pdf = this.pdf, focus = entries[0]) {
     const anchors = new Map(), visible = entries.length && this.environment.getVisiblePages?.();

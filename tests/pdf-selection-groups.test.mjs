@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { selectionFixture } from './support/pdf-selection-group-fixture.mjs';
@@ -143,7 +145,7 @@ test('protected selections mark only excess whitespace and keep missing notices 
   assert.doesNotMatch(hover.value, /替换/);
 });
 
-test('ME36-650 page-local selection marks only the two original line breaks and spaces', () => {
+test('ME36-650 page-local selection marks only the two original line breaks and spaces', async () => {
   const text = 'les zu erfahren und ohne alles Aufsehn. Also nicht nur, daß Du uns durch Dein Wegbleiben um eine Freude bringst, sondern Du ';
   const pdf = text.replace(' Aufsehn', '\nAufsehn').replace(' Freude', '\nFreude');
   const { index, target, locator, window, starts } = selectionFixture([{ text: 'previous page', pdf: 'previous page' }, { text, pdf }]);
@@ -152,8 +154,22 @@ test('ME36-650 page-local selection marks only the two original line breaks and 
   target.sourcePages = [682];
   index.connect([target]);
   const layer = new window.PdfSelectionDiff.PdfConnections(locator, { raw: pdf, layer: { closest: () => ({ dataset: { pageNumber: 682 } }) } });
-  const { hit } = index.locateSource([{ index: layer, start: 0, end: pdf.length }]);
-  assert.deepEqual([hit.start, hit.end], [start, end]);
+  const chunks = [{ index: layer, start: 0, end: pdf.length }];
+  const script = await readFile(new URL('../public/pdfdiff/pdf-selection.js', import.meta.url), 'utf8');
+  let hit;
+  const context = { review: { locator, highlights: { measureHighlights(div, page, marks) {
+    assert.equal(page, layer);
+    [hit] = marks;
+    return {};
+  } } }, options: {}, select() {}, paint() {}, report() {} };
+  const begin = script.indexOf('    if (!chunks.length) return;', script.indexOf('  function selectFromPdf('));
+  const finish = script.indexOf('    if (!target)', begin);
+  const editor = { document: locator.editorDocument, getModel: () => locator.model, setSelection() {} };
+  const sourceRange = vm.runInNewContext(`(() => { ${script.slice(begin, finish)} return target; })()`,
+    { ...context, chunks, currentEditor: () => editor });
+  assert.deepEqual([hit.source.start, hit.source.end], [start, end]);
+  assert.deepEqual([hit.start, hit.end], [0, pdf.length]);
+  assert.deepEqual(sourceRange, locator.editorDocument.rangeAt(start, end, true));
   const { selection } = locator.selectionReview({ html: text, pdf, source: { index, start, end },
     target: { index: layer, start: 0, end: pdf.length } });
   assert.equal(selection.readOnly, true);
@@ -386,7 +402,6 @@ test('a cold PDF selection maps its scope without preparing replacement edits', 
 
 
 test('mouse selection jumps to the full current range synchronously in both shared copies', async () => {
-  const { readFile } = await import('node:fs/promises'), { runInNewContext } = await import('node:vm');
   for (const folder of ['public', 'mew-html-reader-vscode']) {
     const source = await readFile(new URL(`../${folder}/pdfdiff/pdf-selection.js`, import.meta.url), 'utf8');
     const handlers = {}, published = [], index = { starts: Array.from({ length: 1001 }, (_, i) => i), ends: Array.from({ length: 1001 }, (_, i) => i + 1),
@@ -395,14 +410,16 @@ test('mouse selection jumps to the full current range synchronously in both shar
     const editor = { onDidChangeCursorSelection: callback => { handlers.selection = callback; },
       getModel: () => ({ getOffsetAt: position => position }),
       getSelections: () => [{ getStartPosition: () => start, getEndPosition: () => end }], hasTextFocus: () => true };
-    const state = { window: { PdfSelectionDiff: selectionFixture([{ text: 'a', pdf: 'a' }]).window.PdfSelectionDiff },
+    const { window, locator } = selectionFixture([{ text: 'a', pdf: 'a' }]);
+    locator.editorSourceIndex = () => index;
+    const state = { window,
       document: {}, editors: new WeakSet(), cleanup: [], syncingPdf: false, readTimer: null, selectionHighlight: true, viewer: null,
       performance: { now: () => 0 }, clearTimeout() {}, setTimeout() { throw new Error('selection must not wait for a timer'); },
-      review: { highlights: { selectionRange: () => null }, locator: { index, editorSourceIndex() { return index; } } },
+      review: { locator, highlights: window.PdfReviewProvider.highlights },
       select: entries => published.push(entries), currentEditor: () => editor };
     const begin = source.indexOf('  function attachEditor('), finish = source.indexOf('\n  function ', begin + 10);
     assert.ok(begin >= 0 && finish > begin);
-    runInNewContext(source.slice(begin, finish), state);
+    vm.runInNewContext(source.slice(begin, finish), state);
     state.attachEditor(editor);
     for ([start, end] of [[0, 900], [500, 501], [20, 850]]) {
       handlers.selection({ source: 'mouse' });
@@ -748,4 +765,20 @@ test('an indivisible text change expands without stretching the selected font pr
   assert.deepEqual(Array.from(previewDecorations, ({ range }) => [range.startColumn, range.endColumn]), [[6, 7]]);
   assert.deepEqual(previewEdits, edits);
   assert.deepEqual(Array.from(item.group.formats, f => [f.sourceStart, f.sourceEnd]), [[2, 3]]);
+});
+
+test('ME38-105 selection shows and marks a detached insertion before the selected word', () => {
+  const text = 'als Ferry 5 Kellergeschoß 6 Abflußrohre';
+  const { select, window, target, index } = selectionFixture([{ text, pdf: 'als Ferry - 6 Kellergeschoß - eAbflußrohre' }]);
+  for (const [word, prefix] of [['Kellergeschoß', '6 '], ['Abflußrohre', 'e']]) {
+    const start = index.raw.indexOf(word), hit = index.range(target, start, start + word.length);
+    const { item } = select(word, target.raw.slice(hit.start, hit.end));
+    assert.equal(item.count, 1);
+    const [html, pdf] = window.PdfReviewProvider.comparisonRows(item);
+    assert.equal(pdf.parts.map(p => p.text).join(''), prefix + word);
+    assert.equal(pdf.parts.filter(p => p.changed).map(p => p.text).join(''), prefix);
+    assert.ok(html.parts.some(p => p.changed && p.text === '' && p.source.start === item.sourceStart));
+    assert.equal(target.raw.slice(item.pdfRange.start, item.pdfRange.end), prefix + word);
+    assert.equal(item.options[0].edits[0].text, prefix.trim());
+  }
 });

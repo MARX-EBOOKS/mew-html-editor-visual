@@ -44,6 +44,7 @@ for (const scope of ['document', 'layer']) for (const [name, edit, pdfUpdate] of
     const current = locator.editorSourceIndex(documentModel);
     const shared = current.getDifferences([target]), pairs = shared.connections;
     assert.ok(pairs.length);
+    for (const span of shared.fontSpans) assert.equal(span.htmlFont, current.formats[span.sourceStart]);
     assert.equal(pairs[0] === connection, previous.raw === current.raw);
     assert.equal(fontReads, 1);
     assert.equal(current.getDifferences([target]), shared);

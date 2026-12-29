@@ -263,19 +263,19 @@
       }
       if (!selectionHighlight) return;
       activeEditor = editor;
-      const model = editor.getModel();
+      const model = editor.getModel(), entries = [];
+      const { lowerBound } = window.PdfSelectionDiff;
       let index;
-      const entries = model ? (editor.getSelections() || []).flatMap(range => {
-        const selected = review.highlights.selectionRange(editor, event, range), mark = selected?.range;
-        range = mark || range;
-        const start = model.getOffsetAt(range.getStartPosition()), end = model.getOffsetAt(range.getEndPosition());
-        if (!mark && start === end) return [];
+      if (model) for (const range of editor.getSelections() || []) {
+        const selected = review.highlights.selectionRange(editor, event, range);
+        if (selected?.item) { entries.push(selected.item.pdfSource); continue; }
+        const span = selected?.range || range;
+        const start = model.getOffsetAt(span.getStartPosition()), end = model.getOffsetAt(span.getEndPosition());
+        if (!selected && start === end) continue;
         index ||= review.locator.editorSourceIndex(editor.document);
-        if (selected?.item) return [selected.item.pdfSource];
-        const { lowerBound } = window.PdfSelectionDiff;
-        return [index.entry(lowerBound(index.ends, start + 1), lowerBound(index.starts, end), !!mark)];
-      }) : [];
-      if (viewer && (!index || index.prepared?.pdf !== viewer.pdfDocument)) queueWarm();
+        entries.push(index.entry(lowerBound(index.ends, start + 1), lowerBound(index.starts, end), !!selected));
+      }
+      if (viewer && entries[0]?.index.prepared?.pdf !== viewer.pdfDocument) queueWarm();
       if (event?.position && !entries.length) api.clearReviewPointer(editor);
       select(entries, true);
     };
@@ -474,23 +474,24 @@
     const editor = currentEditor(), model = editor?.getModel();
     if (!model || !editor.setSelection) return;
     activeEditor = editor;
-    const index = review.locator.editorSourceIndex(editor.document);
-    const { hit, missing, difference } = index.locateSource(chunks, review.locator.textEnabled);
+    const { locator } = review, index = locator.editorSourceIndex(editor.document);
+    const { hit, missing, difference } = index.locateSource(chunks, locator.textEnabled);
+    const source = hit && { index, start: hit.start, end: hit.end };
     select([]);
     for (const chunk of chunks) {
-      const range = missing ? index.missingRange(chunk.index, hit.start, hit.end, missing)
-        : { start: chunk.start, end: chunk.end };
+      const range = missing ? index.missingRange(chunk.index, hit.start, hit.end, missing) : chunk;
       if (!range) continue;
-      const result = nativeBoxes(chunk.div, [], [{ range, difference, source: hit && { index, start: hit.start, end: hit.end } }]);
-      paint(chunk.div, result.boxes, result.notices, missing ? 'pdf' : undefined);
+      const mark = { start: range.start, end: range.end, endBias: range.endBias, difference, source };
+      const { boxes, notices } = review.highlights.measureHighlights(chunk.div, chunk.index, [mark], mark, false);
+      paint(chunk.div, boxes, notices, options.nativeEditor || missing ? 'pdf' : undefined);
     }
     report("idle", { mode: "pdf-selection", differences: difference ? [difference] : [] });
-    if (!hit) {
+    const target = hit && editor.document.rangeAt(hit.start, hit.end, true);
+    if (!target) {
       if (event?.type === 'pointerup') window.ReaderUI?.notify?.(t`无法定位对应的 HTML 文字。`, true);
       return;
     }
     publishSources();
-    const target = editor.document.rangeAt(hit.start, hit.end, true);
     syncingPdf = true;
     try {
       editor.setSelection(target);

@@ -65,7 +65,7 @@ test('indexed missing ranges preserve pairwise font overlap decisions at every b
   source.formats = source.formats.map(style => ({ ...style, tags: [] }));
   const fontItems = Array.from({ length: 120 }, (_, i) => ({ start: i * 3 + 1, end: i * 3 + 2, font: { italic: true, bold: false } }));
   const connection = new api.diffIndex(source.raw, source.raw);
-  source.fontSpans = () => fontItems.map(({ start, end, font }) => ({ sourceStart: start, sourceEnd: end, font }));
+  source.fontSpans = () => fontItems.map(({ start, end, font }) => ({ sourceStart: start, sourceEnd: end, htmlFont: source.formats[start], font }));
   let seed = 731;
   const next = () => seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
   for (let round = 0; round < 100; round++) {
