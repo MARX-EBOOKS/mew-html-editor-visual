@@ -13,6 +13,15 @@ if (typeof module === 'object' && module.exports) {
       for (const type of decorations.values()) type.dispose();
       decorations.clear();
     }
+    function sourceGroup(editor) {
+      let first;
+      for (const group of vscode.window.tabGroups?.all || []) {
+        if (!group.tabs.some(tab => sameUri(tab.input?.uri, reader.current?.uri))) continue;
+        if (group.viewColumn === editor?.viewColumn) return group;
+        first ??= group;
+      }
+      return first;
+    }
     async function snapshot() {
       const current = reader.current;
       if (!current || !sameUri(current.volume.pdfUri, reader.panelPdfUri)) return { uri: null, text: '', readOnly: true };
@@ -20,9 +29,7 @@ if (typeof module === 'object' && module.exports) {
       if (reader.current !== current || reader.panel !== panel || disposed) return null;
       const visible = editors(), active = vscode.window.activeTextEditor;
       const editor = visible.includes(active) ? active : visible[0], groups = vscode.window.tabGroups?.all || [];
-      const html = groups.find(group => group.viewColumn === editor?.viewColumn
-        && group.tabs.some(tab => sameUri(tab.input?.uri, current.uri)))
-        || groups.find(group => group.tabs.some(tab => sameUri(tab.input?.uri, current.uri)));
+      const html = sourceGroup(editor);
       const pdf = groups.find(group => group.tabs.some(tab => tab.input?.viewType === 'mewReader.pdf'
         && sameUri(tab.input.uri, reader.panelPdfUri)));
       const sourceColumn = editor?.viewColumn ?? html?.viewColumn ?? null;
@@ -40,9 +47,9 @@ if (typeof module === 'object' && module.exports) {
       const value = await snapshot();
       if (!value || disposed || reader.panel !== panel) return;
       if (previous?.uri !== value.uri || previous?.version !== value.version) clear();
+      const { text, changes, ...metadata } = value, key = JSON.stringify(metadata);
+      if (!userSelection && key === signature && text === previous.text && changes === previous.changes) return;
       previous = value;
-      const key = JSON.stringify(value);
-      if (key === signature && !userSelection) return;
       signature = key;
       await panel.webview.postMessage({ type: 'reviewSource', snapshot: value, userSelection });
     }
@@ -55,61 +62,63 @@ if (typeof module === 'object' && module.exports) {
         throw new Error(t`原文已变化，请重新审阅。`);
       return document;
     }
-    const source = { range, editors, snapshot, publish, document,
+    const source = { range, editors, publish, document,
+      focusColumn: () => editors()[0]?.viewColumn ?? sourceGroup()?.viewColumn ?? vscode.ViewColumn.Active,
+      setSelections(values) {
+        const selections = values.map(value => new vscode.Selection(
+          new vscode.Position((value.selectionStartLineNumber ?? value.startLineNumber) - 1, (value.selectionStartColumn ?? value.startColumn) - 1),
+          new vscode.Position((value.positionLineNumber ?? value.endLineNumber) - 1, (value.positionColumn ?? value.endColumn) - 1)));
+        for (const editor of editors()) {
+          const previous = editor.selections;
+          if (previous.length !== selections.length || selections.some(({ anchor, active }, i) =>
+            !anchor.isEqual(previous[i].anchor) || !active.isEqual(previous[i].active)))
+            editor.selections = selections;
+          if (editor.selection) editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        }
+      },
+      setDecorations(values, onHover) {
+        const groups = reviewDecorationGroups(values), visible = editors();
+        for (const [name, marks] of groups) {
+          if (name && !decorations.has(name)) {
+            const accent = new vscode.ThemeColor(name === 'mew-font-diff-text' ? 'editorWarning.foreground' : 'editorInfo.foreground');
+            decorations.set(name, vscode.window.createTextEditorDecorationType(name === 'mew-ocr-diff-insert'
+              ? { before: { contentText: '\u200b', border: '1px solid', borderColor: accent } }
+              : { backgroundColor: name === 'mew-review-current' ? new vscode.ThemeColor('diffEditor.removedTextBackground')
+                : name === 'mew-review-proposed' ? new vscode.ThemeColor('diffEditor.insertedTextBackground')
+                : name === 'mew-ocr-diff-text' ? new vscode.ThemeColor('editor.findMatchHighlightBackground') : undefined,
+                textDecoration: name === 'mew-review-current' ? 'line-through' : name === 'mew-font-diff-text' ? 'underline wavy' : undefined,
+                borderWidth: '0 0 1px 0', borderStyle: 'solid', borderColor: accent }));
+          }
+          const options = marks.map(mark => {
+            const span = range(mark.range);
+            if (mark.hover.length) onHover(span, mark.hover);
+            return { range: span, renderOptions: mark.after?.content ? {
+              after: { contentText: mark.after.content, backgroundColor: new vscode.ThemeColor('diffEditor.insertedTextBackground') }
+            } : undefined };
+          });
+          if (name) for (const editor of visible) editor.setDecorations(decorations.get(name), options);
+        }
+        for (const [name, type] of decorations) if (!groups.has(name))
+          for (const editor of visible) editor.setDecorations(type, []);
+      },
       async reply(message, result) {
         if (!disposed && reader.panel === panel) await panel.webview.postMessage({ type: 'reviewResult', id: message.id,
           ...result, snapshot: await snapshot() });
       } };
     const changed = () => void publish().catch(reader.report);
-    if (panel.onDidChangeViewState) subscriptions.push(panel.onDidChangeViewState(changed));
     subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
       if (!sameUri(event.document.uri, reader.current?.uri)) return;
       if (event.contentChanges.length) lastChange = { uri: event.document.uri.toString(true), version: event.document.version,
         changes: event.contentChanges.map(({ rangeOffset, rangeLength, text }) => ({ rangeOffset, rangeLength, text })) };
       changed();
     }));
-    for (const [owner, event] of [[vscode.workspace, 'onDidSaveTextDocument'],
+    if (vscode.workspace.onDidSaveTextDocument) subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => {
+      if (sameUri(doc.uri, reader.current?.uri)) changed();
+    }));
+    for (const [owner, event] of [[panel, 'onDidChangeViewState'],
       [vscode.window, 'onDidChangeVisibleTextEditors'],
       [vscode.window.tabGroups, 'onDidChangeTabGroups'], [vscode.window.tabGroups, 'onDidChangeTabs']])
       if (owner?.[event]) subscriptions.push(owner[event](changed));
-    subscriptions.push(panel.webview.onDidReceiveMessage(message => {
-      if (!['reviewSelection', 'reviewFocus', 'reviewDecorations'].includes(message?.type)) return;
-      const focusRevision = message.type === 'reviewFocus' ? ++reader.focusRevision : reader.focusRevision;
-      void (async () => {
-        const doc = await document(message);
-        if (message.type === 'reviewFocus') {
-          const column = editors()[0]?.viewColumn ?? (await snapshot())?.layout?.sourceViewColumn ?? vscode.ViewColumn.Active;
-          if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision) return;
-          return vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview: false });
-        }
-        if (message.type === 'reviewSelection') {
-          if (focusRevision !== reader.focusRevision) return;
-          for (const editor of editors()) {
-            const selections = message.selections.map(value => new vscode.Selection(
-              new vscode.Position((value.selectionStartLineNumber ?? value.startLineNumber) - 1, (value.selectionStartColumn ?? value.startColumn) - 1),
-              new vscode.Position((value.positionLineNumber ?? value.endLineNumber) - 1, (value.positionColumn ?? value.endColumn) - 1)));
-            if (JSON.stringify(editor.selections) !== JSON.stringify(selections)) editor.selections = selections;
-            if (editor.selection) editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-          }
-          return;
-        }
-        const groups = reviewDecorationGroups(message.decorations);
-        for (const name of groups.keys()) if (name && !decorations.has(name)) {
-          const accent = new vscode.ThemeColor(name === 'mew-font-diff-text' ? 'editorWarning.foreground' : 'editorInfo.foreground');
-          decorations.set(name, vscode.window.createTextEditorDecorationType(name === 'mew-ocr-diff-insert'
-            ? { before: { contentText: '\u200b', border: '1px solid', borderColor: accent } }
-            : { backgroundColor: name === 'mew-review-current' ? new vscode.ThemeColor('diffEditor.removedTextBackground')
-              : name === 'mew-review-proposed' ? new vscode.ThemeColor('diffEditor.insertedTextBackground')
-              : name === 'mew-ocr-diff-text' ? new vscode.ThemeColor('editor.findMatchHighlightBackground') : undefined,
-              textDecoration: name === 'mew-review-current' ? 'line-through' : name === 'mew-font-diff-text' ? 'underline wavy' : undefined,
-              borderWidth: '0 0 1px 0', borderStyle: 'solid', borderColor: accent }));
-        }
-        for (const [name, type] of decorations) for (const editor of editors()) editor.setDecorations(type,
-          (groups.get(name) || []).map(mark => ({ range: range(mark.range), renderOptions: mark.after?.content ? {
-            after: { contentText: mark.after.content, backgroundColor: new vscode.ThemeColor('diffEditor.insertedTextBackground') }
-          } : undefined })));
-      })().catch(() => publish().catch(reader.report));
-    }));
     panel.onDidDispose(() => { disposed = true; subscriptions.forEach(value => value.dispose()); clear(); });
     return source;
   };
@@ -120,8 +129,8 @@ if (typeof module === 'object' && module.exports) {
   if (!window.PdfReviewReady) await import('./pdf-review-provider.js');
   const review = await window.PdfReviewReady;
   if (window.PdfSelection) return;
-  const options = window.PdfSelectionOptions;
-  const cleanup = [], editors = new WeakSet(), selectionDocuments = new WeakSet();
+  const options = window.PdfSelectionOptions, { refreshPresentation } = window.ReplacementReview;
+  const cleanup = [], editors = new WeakSet();
   let selecting = false, pendingDifference = null;
   const layers = new Map();
   const preparationPages = new Set();
@@ -129,19 +138,15 @@ if (typeof module === 'object' && module.exports) {
   let preparationTask = null, lastInteraction = 0, lastIndexYield = 0, lastEdit = -Infinity;
   let activeEditor = null, syncingPdf = false, contexts = [], locationSearch = null, scrolled = false, positioned = false;
   let reviewPointer = null, defaultPointer = null;
-  let viewer = null, revision = 0, timer, stopped = false, diffHighlight = true, sourceDiffHighlight = true, selectionHighlight = true, allSelectionPopups = false;
+  let viewer = null, viewerEvents, revision = 0, timer, stopped = false;
   let preferenceWrites = Promise.resolve(), notified = false, interactionId = 0;
-  try {
-    const settings = options.settings;
-    if (settings) {
-      diffHighlight = settings.diffHighlight !== false;
-      sourceDiffHighlight = (settings.sourceDiffHighlight ?? settings.diffHighlight) !== false;
-      selectionHighlight = settings.selectionHighlight !== false;
-      allSelectionPopups = settings.allSelectionPopups === true;
-      review.locator.textEnabled = settings.textDetection !== false;
-      review.locator.fontStyles = window.PdfSelectionDiff.fontKeys.filter(key => settings[`${key}Detection`] !== false);
-    }
-  } catch {}
+  const settings = options.settings || {};
+  let diffHighlight = settings.diffHighlight !== false;
+  let sourceDiffHighlight = (settings.sourceDiffHighlight ?? settings.diffHighlight) !== false;
+  let selectionHighlight = settings.selectionHighlight !== false;
+  let allSelectionPopups = settings.allSelectionPopups === true;
+  review.locator.textEnabled = settings.textDetection !== false;
+  review.locator.fontStyles = window.PdfSelectionDiff.fontKeys.filter(key => settings[`${key}Detection`] !== false);
   const currentEditor = () => activeEditor?.getModel() ? activeEditor : null;
   const sourcePages = () => window.ReaderUI?.getPdfSourcePages?.();
   Object.assign(review.locator.options, options);
@@ -214,7 +219,6 @@ if (typeof module === 'object' && module.exports) {
       review.refreshReview?.();
       publishSources();
       if (enabled) queueWarm();
-      if (diffButton) updateDiffButton();
     },
     setSelectionHighlight(enabled) {
       selectionHighlight = !!enabled;
@@ -224,7 +228,6 @@ if (typeof module === 'object' && module.exports) {
       preparationPages.clear();
       resetPdf();
       select([]);
-      if (diffButton) updateDiffButton();
       if (selectionHighlight) queueWarm();
     },
     get allSelectionPopups() { return allSelectionPopups; },
@@ -236,6 +239,7 @@ if (typeof module === 'object' && module.exports) {
     get selectionEnabled() { return selectionHighlight; },
     stop() {
       stopped = true;
+      viewerEvents?.abort();
       resetPdf();
       clearTimeout(preparationTask);
       cleanup.splice(0).reverse().forEach(dispose => dispose());
@@ -247,27 +251,14 @@ if (typeof module === 'object' && module.exports) {
     get sourceEnabled() { return sourceDiffHighlight; },
     get interactionId() { return interactionId; }
   };
-  review.refreshReview();
   function savePreference(key, value, message) {
-    preferenceWrites = preferenceWrites.then(async () => {
-      await options.savePreference(key, value);
-    }).catch(() => window.ReaderUI?.notify(message, true));
+    preferenceWrites = preferenceWrites.then(() => options.savePreference(key, value)).catch(() => window.ReaderUI?.notify(message, true));
   }
   function report(state, detail = {}) {
     Object.assign(status, { state }, detail); window.dispatchEvent(new CustomEvent("pdf-selection-highlight-status", { detail: { ...status } }));
   }
   function listen(target, name, callback, options) {
     target.addEventListener(name, callback, options); cleanup.push(() => target.removeEventListener(name, callback, options));
-  }
-  const diffButton = document.getElementById('diffHighlightBtn');
-  function updateDiffButton() {
-    diffButton.disabled = !selectionHighlight;
-    diffButton.textContent = diffHighlight ? t`关闭差异高亮` : t`显示差异高亮`;
-    diffButton.setAttribute('aria-pressed', String(diffHighlight));
-  }
-  if (diffButton) {
-    updateDiffButton();
-    listen(diffButton, 'click', () => api.setDiffHighlight(!diffHighlight));
   }
   function clearLayers() { for (const div of layers.keys()) clearLayer(div); }
   function clearLayer(div, records) {
@@ -331,21 +322,10 @@ if (typeof module === 'object' && module.exports) {
     else timer = setTimeout(execute, typeof delay === "number" ? delay : 0);
   }
   function attachEditor(editor) {
-    editor = editor?.editor || editor;
-    const editorApi = editor?.getDomNode?.()?.ownerDocument.defaultView.monaco || window.monaco;
-    if (editorApi && editor?.getOption?.(editorApi.editor.EditorOption.inDiffEditor)) return;
     if (!editor?.onDidChangeCursorSelection || editors.has(editor)) return;
     editors.add(editor);
     activeEditor = editor;
-    review.refreshReview?.();
-    const node = editor.getDomNode?.();
-    if (node) {
-      trackSelection(node.ownerDocument);
-      const interact = () => { lastInteraction = performance.now(); };
-      for (const name of ["wheel", "touchstart", "pointerdown", "keydown"]) listen(node, name, interact, { passive: true });
-    }
     let readTimer = null;
-    cleanup.push(() => clearTimeout(readTimer));
     const read = event => {
       if (syncingPdf) return;
       if (event?.changes || readTimer !== null) {
@@ -356,7 +336,6 @@ if (typeof module === 'object' && module.exports) {
         return;
       }
       if (!selectionHighlight) return;
-      activeEditor = editor;
       const model = editor.getModel(), entries = [];
       const { lowerBound } = window.PdfSelectionDiff;
       let index;
@@ -372,63 +351,53 @@ if (typeof module === 'object' && module.exports) {
       if (viewer && entries[0]?.index.prepared?.pdf !== viewer.pdfDocument) queueWarm();
       select(entries, true);
     };
-    for (const name of ["onDidChangeCursorSelection", "onDidChangeModel", "onDidChangeModelContent"]) {
-      const subscription = editor[name]?.(event => {
-        if (name !== "onDidChangeCursorSelection") { read(event); return; }
-        // The source can echo our selection before the PDF drag ends.
-        if (event?.userSelection === false && status.mode === "pdf-selection" && !document.getSelection()?.isCollapsed) return;
-        if (event?.userSelection) ++interactionId;
-        read(event);
-      });
-      if (subscription) cleanup.push(() => subscription.dispose());
-    }
-    const click = editor.onMouseUp?.(event => {
-      if (event.target?.position && event.target.type !== 9) {
-        ++interactionId;
-        read({ position: event.target.type === 6 && !event.target.detail?.injectedText
-          ? event.target.range?.getStartPosition() || event.target.position : event.target.position,
-          clientX: event.event?.posx,
-          lineRange: event.target.type === 4 ? event.target.range : null });
+    const cursor = editor.onDidChangeCursorSelection(event => {
+      if (event.userSelection) ++interactionId;
+      else if (event.userSelection === false) {
+        // Ignore native echoes while returning to a review or dragging in the PDF.
+        if (status.mode === "pdf-selection" && !document.getSelection()?.isCollapsed) return;
+        if (window.ReplacementReview?.isOpenFor('pdf-ocr', editor) && editor.getSelection().isEmpty()) return;
       }
+      read(event);
     });
-    if (click) cleanup.push(() => click.dispose());
-    if (viewer) queueWarm();
-    if (editor.hasTextFocus() || editor.getDomNode()?.ownerDocument !== document) read();
+    const model = editor.onDidChangeModel?.(read), content = editor.onDidChangeModelContent?.(read);
+    cleanup.push(() => { clearTimeout(readTimer); cursor?.dispose(); model?.dispose(); content?.dispose(); });
+    if (editor.getModel()) read();
   }
   function attachViewer(instance) {
-    if (!instance?.getPageView || !instance.eventBus || viewer === instance) return;
+    if (stopped || !instance?.getPageView || !instance.eventBus || viewer === instance) return;
+    viewerEvents?.abort();
     resetPdf();
     viewer = instance;
+    viewerEvents = new AbortController();
+    const { signal } = viewerEvents, { container, eventBus } = viewer;
     const manualScroll = event => {
-      if (viewer !== instance) return;
       if (event?.type === 'pointerdown') ++interactionId;
       lastInteraction = performance.now();
       scrolled = positioned = true;
     };
-    for (const name of ["wheel", "touchstart", "pointerdown"]) listen(instance.container, name, manualScroll, { passive: true });
-    listen(instance.container, "keydown", event => {
+    for (const name of ["wheel", "touchstart", "pointerdown"])
+      container.addEventListener(name, manualScroll, { signal, passive: true });
+    container.addEventListener("scroll", refreshPresentation, { signal });
+    container.addEventListener("keydown", event => {
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) manualScroll();
-    });
-    for (const event of ["pagesinit", "pagechanging", "pagerendered", "textlayerrendered", "scalechanging", "rotationchanging", "updateviewarea"]) {
-      const update = data => {
-        if (viewer !== instance) return;
-        if (event === "textlayerrendered") clearLayer(instance.getPageView(data?.pageNumber - 1)?.div);
-        if (["pagesinit", "scalechanging", "rotationchanging"].includes(event)) { clearLayers(); review.highlights.clearHighlights(); }
-        if (event === "textlayerrendered" && performance.now() - lastEdit >= editIdleDelay) {
-          warm([data.pageNumber]);
-        }
-        else queueWarm(data?.pageNumber);
-        if (contexts.length || reviewPointer || defaultPointer) schedule();
-      };
-      instance.eventBus.on(event, update);
-      cleanup.push(() => instance.eventBus.off(event, update));
-    }
-    const destroyed = () => { if (viewer === instance) resetPdf(); };
-    instance.eventBus.on("pagesdestroy", destroyed);
-    cleanup.push(() => instance.eventBus.off("pagesdestroy", destroyed));
+    }, { signal });
+    const update = ({ pageNumber } = {}, rendered = false) => {
+      if (rendered && performance.now() - lastEdit >= editIdleDelay) warm([pageNumber]);
+      else queueWarm(pageNumber);
+      schedule();
+    };
+    const resetLayers = data => { clearLayers(); update(data); };
+    eventBus.on("pagesdestroy", resetPdf, { signal });
+    eventBus.on("textlayerrendered", data => {
+      clearLayer(instance.getPageView(data.pageNumber - 1)?.div);
+      refreshPresentation();
+      update(data, true);
+    }, { signal });
+    for (const name of ["pagesinit", "scalechanging", "rotationchanging"]) eventBus.on(name, resetLayers, { signal });
+    for (const name of ["pagechanging", "pagerendered", "updateviewarea"]) eventBus.on(name, update, { signal });
     report("idle");
-    queueWarm();
-    schedule();
+    update();
   }
   function queueWarm(number) {
     if (stopped || !selectionHighlight) return;
@@ -462,31 +431,28 @@ if (typeof module === 'object' && module.exports) {
   }
   trackSelection(document);
   listen(document, "selectionchange", selectFromPdf);
-  listen(window, "resize", schedule);
+  listen(window, "resize", () => { schedule(); refreshPresentation(); });
   if (document.fonts) listen(document.fonts, 'loadingdone', () => {
-    clearLayers(); queueWarm(); schedule();
+    clearLayers(); queueWarm(); schedule(); refreshPresentation();
   });
   listen(window, "pagehide", () => api.stop());
   attachEditor(window.readerMonaco);
   attachViewer(window.ReaderUI.getPdfViewer());
   function trackSelection(doc) {
-    if (selectionDocuments.has(doc)) return;
-    selectionDocuments.add(doc);
-    let preserving = false;
+    let keepReview = false;
     listen(doc, 'pointerdown', event => {
-      preserving = selectionHighlight && event.button === 0 && event.returningToWindow
-        && (viewer?.container.contains(event.target) || event.target.closest?.('.monaco-editor'));
-      if (preserving) { event.preventDefault(); event.stopPropagation(); return; }
+      keepReview = event.keepReview && viewer?.container.contains(event.target);
+      if (keepReview) { event.preventDefault(); return; }
       if (event.button === 0) selecting = true;
     }, true);
     const release = event => {
       selecting = false;
-      if (preserving) { preserving = false; return; }
+      if (keepReview) { keepReview = false; return; }
       const publish = pendingDifference;
       pendingDifference = null;
       if (event.type !== 'pointerup' || event.button !== 0) { notified = true; return; }
       if (publish) setTimeout(publish, 0);
-      if (doc === document) selectFromPdf(event);
+      selectFromPdf(event);
     };
     listen(doc, 'pointerup', release, true);
     listen(doc, 'pointercancel', release, true);
@@ -496,7 +462,6 @@ if (typeof module === 'object' && module.exports) {
     if (stopped || !selectionHighlight || syncingPdf || !viewer) return;
     const native = document.getSelection();
     if (!native?.rangeCount || native.isCollapsed) {
-      if (status.mode === "pdf-selection") select([]);
       const div = event?.target?.closest?.('.page'), painted = div && review.highlights.getHighlight(div, true);
       const page = div?.getBoundingClientRect();
       let notice, nearest = Infinity, center = Infinity;
@@ -511,11 +476,10 @@ if (typeof module === 'object' && module.exports) {
           notice = item; nearest = distance; center = offset;
         }
       }
+      const clicked = !notice && event?.type === 'pointerup' && viewer.container.contains(event.target);
+      if (clicked) api.clearReviewPointer();
+      if (clicked || status.mode === "pdf-selection") select([]);
       if (notice) { notified = false; publishDifferences(div, painted, [notice], true, 'pdf'); }
-      else if (event?.type === 'pointerup' && viewer.container.contains(event.target)) {
-        api.clearReviewPointer();
-        select([]);
-      }
       return;
     }
     if (event?.type === 'pointerup' && !viewer.container.contains(event.target)) return;
@@ -539,9 +503,8 @@ if (typeof module === 'object' && module.exports) {
       if (start !== end) chunks.push({ div, index, start: Math.min(start, end), end: Math.max(start, end) });
     }
     if (!chunks.length) return;
-    const editor = currentEditor(), model = editor?.getModel();
-    if (!model || !editor.setSelection) return;
-    activeEditor = editor;
+    const editor = currentEditor();
+    if (!editor) return;
     const { locator } = review, index = locator.editorSourceIndex(editor.document);
     const { hit, missing, difference } = index.locateSource(chunks, locator.textEnabled);
     const source = hit && { index, start: hit.start, end: hit.end };
@@ -693,27 +656,39 @@ if (typeof module === 'object' && module.exports) {
       const entries = contexts, marked = entries.every(entry => entry.marked);
       let found = review.locator.findLocations(pdf, entries, marked);
       if (marked && !found.some(hit => hit.targets.length || hit.notice)) found = review.locator.findLocations(pdf, entries);
-      const search = locationSearch = { pdf, locations: Array.isArray(found) ? found : null };
-      if (!search.locations) found.catch(error => {
+      const search = locationSearch = { pdf, byPage: new Map(), queries: [], differences: [], notices: [], ready: false };
+      if (Array.isArray(found)) collect(found);
+      else found.catch(error => {
         console.warn("[PDF selection highlight] Context search unavailable:", error);
         return entries.map(entry => ({ entry, targets: [] }));
       }).then(locations => {
         if (locationSearch !== search || viewer?.pdfDocument !== pdf) return;
-        search.locations = locations;
+        collect(locations);
         schedule(-1);
       });
+      function collect(locations) {
+        for (const { entry, notice, targets, queries } of locations) {
+          if (notice) search.notices.push(notice);
+          if (!targets.length) search.queries.push(...(queries || [entry.text]));
+          for (const target of targets) {
+            const { pageNumber, difference } = target;
+            if (!search.byPage.has(pageNumber)) search.byPage.set(pageNumber, []);
+            search.byPage.get(pageNumber).push(target);
+            if (difference) search.differences.push({ pageNumber, ...difference });
+          }
+        }
+        search.ready = true;
+      }
     }
-    const locations = locationSearch.locations;
+    const { ready, byPage, queries, differences, notices } = locationSearch;
     publishSources();
-    const exact = locations?.flatMap(location => location.targets) || [];
-    const byPage = Map.groupBy(exact, target => target.pageNumber);
+    const firstPage = byPage.keys().next().value;
     let measured;
-    const queries = locations?.flatMap(location => location.targets.length ? [] : location.queries || [location.entry.text]) || [];
-    if (!positioned && exact.length) {
+    if (!positioned && byPage.size) {
       await Promise.resolve();
       if (!current()) return;
-      const target = exact[0], view = instance.getPageView(target.pageNumber - 1);
-      if (view?.div) measured = nativeBoxes(view.div, queries, byPage.get(target.pageNumber));
+      const view = instance.getPageView(firstPage - 1);
+      if (view?.div) measured = nativeBoxes(view.div, queries, byPage.get(firstPage));
       const focus = measured?.focus;
       if (focus) {
         positioned = true;
@@ -736,27 +711,28 @@ if (typeof module === 'object' && module.exports) {
       } else if (!scrolled) {
         scrolled = true;
         // Let the text layer render before applying the bounded anchor scroll.
-        if (target.pageNumber !== instance.currentPageNumber) instance.scrollPageIntoView({ pageNumber: target.pageNumber });
+        if (firstPage !== instance.currentPageNumber) instance.scrollPageIntoView({ pageNumber: firstPage });
       }
       if (!current()) return;
     }
-    const numbers = visiblePages(), visible = new Set(numbers.map(number => instance.getPageView(number - 1)?.div));
-    review.highlights.clearHighlights(false, visible);
-    for (const number of numbers) {
+    const visible = new Set();
+    let matches = 0;
+    for (const number of visiblePages()) {
       const view = instance.getPageView(number - 1);
       if (!view?.div) continue;
+      visible.add(view.div);
       if (!current()) return;
-      const result = measured && number === exact[0].pageNumber ? measured : nativeBoxes(view.div, queries, locations ? byPage.get(number) : contexts);
+      const result = measured && number === firstPage ? measured : nativeBoxes(view.div, queries, ready ? byPage.get(number) : contexts);
       paint(view.div, result.boxes, result.notices);
+      matches += result.count;
       results.push({ pageNumber: number, source: "pdf-text", matches: result.count, pending: !!result.pending });
     }
     // Painted notices win. An unrendered text layer can still have a confirmed mapping.
     if (!current()) return;
-    if (locations) publishDifferences(null, null, locations.map(hit => hit.notice).filter(Boolean));
-    report(locations ? "idle" : "searching", { pages: results, mode: exact.length ? (queries.length ? "mixed" : "exact") : "fallback",
-      differences: exact.filter(target => target.difference).map(target => ({ pageNumber: target.pageNumber, ...target.difference })),
-      matches: results.reduce((sum, page) => sum + page.matches, 0) });
+    review.highlights.clearHighlights(false, visible);
+    if (ready) publishDifferences(null, null, notices);
+    report(ready ? "idle" : "searching", { pages: results, mode: byPage.size ? (queries.length ? "mixed" : "exact") : "fallback",
+      differences, matches });
   }
 })().catch(error => console.error(error));
-
 }

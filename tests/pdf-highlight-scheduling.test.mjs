@@ -13,7 +13,7 @@ function scheduler(interaction = 0, edit = -Infinity) {
   const state = { now: 1000, calls: [], tasks: [], stopped: false, selecting: false, diffHighlight: true, sourceDiffHighlight: true, selectionHighlight: true,
     lastInteraction: interaction, lastEdit: edit, editIdleDelay: 350, preparationPages: new Set(), preparationTask: null,
     viewer: null, sourcePages: () => [], currentEditor: () => null, contexts: [], reviewPointer: null, visiblePages: () => [2,3], schedule() {},
-    performance: { now: () => state.now }, warm: numbers => state.calls.push(numbers),
+    performance: { now: () => state.now }, warm: numbers => state.calls.push([...numbers]),
     setTimeout: (run, delay) => { state.tasks.push({ run, delay }); return state.tasks.length; } };
   vm.runInNewContext(source.slice(start, end), state);
   return state;
@@ -26,6 +26,18 @@ test('idle highlight preparation runs on the next task and coalesces pages', () 
   assert.equal(state.tasks[0].delay, 0);
   state.tasks[0].run();
   assert.deepEqual(Array.from(state.calls[0]), [4,2,3]);
+});
+
+test('a burst checks the latest source pages once when preparation runs', () => {
+  const state = scheduler(), model = {}, checked = [];
+  state.viewer = { pdfDocument: {} };
+  state.currentEditor = () => ({ getModel: () => model });
+  state.sourcePages = () => [state.page];
+  state.review = { locator: { getDocumentIndex(pdf, pages) { checked.push(pages); return { model }; } } };
+  for (state.page of [2, 3, 4, 4]) state.queueWarm(state.page);
+  state.tasks[0].run();
+  assert.deepEqual(checked, [[4]]);
+  assert.deepEqual(Array.from(state.calls[0]), [2, 3, 4]);
 });
 
 test('highlight preparation retains interaction and editing idle guards', () => {
@@ -122,7 +134,7 @@ function pointers() {
     candidate: (sourceStart, sourceEnd) => ({ sourceStart, sourceEnd, pdfSource: index.entry(sourceStart, sourceEnd, true) }),
     ...scheduler(), viewer: { pdfDocument: pdf }, activeEditor: editor, layers: new Map(),
     defaultPointer: null, reviewPointer: null, revision: 0, timer: null,
-    currentEditor: () => editor, select() {}, contexts: [], locationSearch: { pdf, locations: [] }, visiblePages: () => [],
+    currentEditor: () => editor, select() {}, contexts: [], locationSearch: null, visiblePages: () => [], layerIndex() {},
     review: { highlights: { clearHighlights() {} }, locator: { reviewLists: new Map(), editorSourceIndex: () => index,
       findLocations(pdf, entries, visibleOnly) { state.painted = entries; state.visibleOnly = visibleOnly; return []; }
     } },
@@ -134,7 +146,7 @@ function pointers() {
   ${section('  function currentPointer(', '  function resetPdf(')}
   ${section('  function schedule(', '  function attachEditor(')}
   ${section('  function publishSources(', '  attachEditor(currentEditor()')}
-  ${section('  async function refreshReviewPointer(', '  function publishDifferences(')}
+  this.refreshReviewPointer = () => paintPages(revision);
   ${section('  async function refresh(run)', '\n})().catch')}`, state);
   return state;
 }
@@ -237,7 +249,7 @@ test('a diff mark checks the visible page first while an ordinary selection can 
     const state = {
       selectionHighlight: true, contexts: [{ marked }], viewer: { currentPageNumber: 2, pdfDocument: {}, getPageView: () => null,
         scrollPageIntoView: () => { state.jumps++; } },
-      stopped: false, revision: 1, locationSearch: null, positioned: false, scrolled: false, jumps: 0,
+      stopped: false, revision: 1, locationSearch: null, positioned: false, scrolled: false, jumps: 0, defaultPointer: null,
       report() {}, publishSources() {}, publishDifferences() {}, visiblePages: () => [], review: { highlights: { clearHighlights() {} } },
       findLocations(pdf, entries, visibleOnly) {
         state.visibleOnly = visibleOnly;
@@ -250,6 +262,32 @@ test('a diff mark checks the visible page first while an ordinary selection can 
     assert.equal(state.visibleOnly, marked);
     assert.equal(state.jumps, marked ? 0 : 1);
   }
+});
+
+test('repainting a selection reuses its page groups and visits each visible page once', async () => {
+  const state = pointers(), target = { pageNumber: 1, difference: { html: 'X', pdf: 'Y' } };
+  let lookups = 0, reads = 0, pages = 0, layers = 0;
+  const groups = [];
+  Object.assign(state, {
+    contexts: [{ marked: false }], positioned: true, visiblePages: () => [1, 2], options: {},
+    publishSources() {}, publishDifferences() {}, paint() {}, layerIndex() { layers++; },
+    nativeBoxes(div, queries, targets, markers) { if (!markers) groups.push(targets); return { count: targets?.length || 0 }; },
+    report(status, detail) { state.result = detail; }
+  });
+  state.viewer.getPageView = () => { pages++; return { div: {} }; };
+  state.api.showReviewPointer(state.activeEditor, [state.candidate(1, 2)], 'default');
+  state.review.highlights.paintHighlight = () => {};
+  state.review.locator.findLocations = (_, entries, visibleOnly) => {
+    if (visibleOnly) return [{ targets: [target] }];
+    lookups++;
+    return [{ get targets() { reads++; return [target]; } }];
+  };
+  await state.refresh(state.revision);
+  await state.refresh(state.revision);
+  assert.deepEqual([lookups, reads, pages, layers], [1, 1, 4, 4]);
+  assert.equal(groups[0], groups[2]);
+  assert.equal(state.result.matches, 1);
+  assert.equal(state.result.differences[0].pdf, 'Y');
 });
 
 test('highlight preparation and visible-page lookup tolerate an unattached PDF', () => {

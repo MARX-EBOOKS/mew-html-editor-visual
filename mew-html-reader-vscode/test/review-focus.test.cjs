@@ -26,12 +26,9 @@ function fixture(setTimeout = () => {}) {
     }
   };
   const reader = { panel, focusRevision: 0, report(error) { throw error; } };
-  const source = {
-    async document() { return document; },
-    editors: () => [editor], range: () => range,
-    async publish() {}, async snapshot() { return { layout: { sourceViewColumn: 2 } }; }
-  };
   const vscode = {
+    Range: class { constructor() { return range; } },
+    ThemeColor: class {},
     Selection: class {
       constructor(anchor, active) { this.anchor = anchor; this.active = active; }
       isEqual(other) { return this.anchor === other.anchor && this.active === other.active; }
@@ -40,7 +37,7 @@ function fixture(setTimeout = () => {}) {
     MarkdownString: class { constructor(value) { this.value = value; } },
     CodeActionKind: { QuickFix: 'quickfix' },
     TextEditorSelectionChangeKind: { Mouse: 1, Keyboard: 2, Command: 3 },
-    workspace: { registerTextDocumentContentProvider: () => disposable },
+    workspace: { registerTextDocumentContentProvider: () => disposable, onDidChangeTextDocument: () => disposable },
     languages: {
       registerHoverProvider: (_selector, provider) => { hoverProvider = provider; return disposable; },
       registerCodeActionsProvider: () => disposable,
@@ -51,7 +48,7 @@ function fixture(setTimeout = () => {}) {
       async executeCommand(id, options) { calls.push([id, options]); }
     },
     window: {
-      activeTextEditor: editor,
+      activeTextEditor: editor, createTextEditorDecorationType: () => disposable,
       onDidChangeActiveTextEditor(callback) { listeners.active = callback; return disposable; },
       onDidChangeTextEditorSelection(callback) { listeners.selection = callback; return disposable; },
       async showTextDocument(doc, options) {
@@ -61,14 +58,21 @@ function fixture(setTimeout = () => {}) {
       }
     }
   };
-  const module = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(require.resolve('../pdfdiff/replacement-review.js'), 'utf8'), {
-    module, setTimeout, require: name => name === 'vscode' ? vscode : require('../reader-core.cjs')
-  });
-  reader.pdfSource = source;
-  module.exports.register(reader);
-  module.exports.attach(reader, panel, source);
-  return { reader, panel, source, editor, vscode, calls, messages, hoverProvider, active: listeners.active, openPdf: () => module.exports.openPdf(reader),
+  function load(name) {
+    const module = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../pdfdiff/' + name), 'utf8'), {
+      module, setTimeout, require: name => name === 'vscode' ? vscode : require('../reader-core.cjs')
+    });
+    return module.exports;
+  }
+  const source = reader.pdfSource = load('pdf-selection.js').attach(reader, panel);
+  source.document = async () => document;
+  vscode.window.visibleTextEditors = [editor];
+  reader.current = { uri: document.uri };
+  const review = load('replacement-review.js');
+  review.register(reader);
+  review.attach(reader, panel, source);
+  return { reader, panel, source, editor, vscode, calls, messages, hoverProvider, openPdf: () => review.openPdf(reader),
     receive: message => listeners.message(message),
     hover: focus => listeners.message({ type: 'reviewHover', uri: 'source.html', version: 1, range: {}, hover: ['PDF:'], focus }),
     pdf: save => commands.get('mewReader:mew.pdf-difference')({ model: 'source.html', version: 1, save }),
@@ -196,10 +200,16 @@ test('programmatic source selection cannot summon a hover over PDF; save keeps f
 
 test('native hover keeps trusted review links and rejects stale document versions', async () => {
   const f = fixture(), link = '[查看 PDF](command:mewReader:mew.pdf-difference?%7B%22version%22%3A1%7D)';
+  const painted = [];
+  f.editor.setDecorations = (_, values) => painted.push(values);
+  f.vscode.window.visibleTextEditors.push({ document: f.editor.document, setDecorations: f.editor.setDecorations });
   f.receive({ type: 'reviewDecorations', uri: 'source.html', version: 1,
     decorations: [{ className: 'mew-ocr-diff-text', range: {}, hoverMessage: link }] });
   await tick();
+  assert.equal(painted.length, 2);
+  assert.equal(painted[0], painted[1], 'both editors reuse the same ranges');
   const hover = f.hoverProvider.provideHover(f.editor.document, {});
+  assert.equal(hover.range, painted[0][0].range);
   assert.equal(hover.contents[0].value, link);
   assert.deepEqual(Array.from(hover.contents[0].isTrusted.enabledCommands), ['mewReader:mew.pdf-difference']);
   assert.equal(f.calls.length, 0, 'publishing decorations does not open a popup or steal focus');
@@ -207,7 +217,23 @@ test('native hover keeps trusted review links and rejects stale document version
   assert.equal(f.hoverProvider.provideHover(f.editor.document, {}), undefined);
 });
 
-test('return click restores HTML selection once and View PDF uses its range', async () => {
+test('returning to HTML keeps the review once without restoring the native selection', () => {
+  const f = fixture();
+  f.reader.current = { uri: 'source.html' };
+  f.panel.visible = true;
+  f.panel.active = false;
+  f.selection(2);
+  f.receive({ type: 'focusPdf' });
+  const caret = f.editor.selection;
+  f.editor.selections = [caret];
+  f.selection(1);
+  assert.equal(f.messages.at(-1).type, 'reviewSourceFocus');
+  assert.equal(f.editor.selections[0], caret);
+  f.selection(1);
+  assert.equal(f.messages.at(-1).type, 'reviewClose');
+});
+
+test('View PDF uses the selected range or opens the PDF at the caret', async () => {
   const f = fixture();
   f.reader.current = { uri: 'source.html', volume: { pdfUri: 'book.pdf' } };
   f.reader.panelPdfUri = 'book.pdf';
@@ -221,16 +247,9 @@ test('return click restores HTML selection once and View PDF uses its range', as
   await f.openPdf();
   assert.equal(f.calls.at(-1)[0], 'mewReader:mew.pdf-difference');
   assert.deepEqual(Object.values(f.calls.at(-1)[1].range), [3, 4, 4, 5]);
-  f.active(undefined);
-  f.active(f.editor);
   f.editor.selection = caret;
   f.editor.selections = [caret];
   f.selection(1);
-  assert.equal(f.editor.selections[0], selected);
-  assert.equal(f.messages.length, 0);
-  f.editor.selections = [caret];
-  f.selection(1);
-  assert.equal(f.editor.selections[0], caret);
   assert.equal(f.messages.at(-1).type, 'reviewClose');
   f.reader.open = () => 'open';
   assert.equal(f.openPdf(), 'open');

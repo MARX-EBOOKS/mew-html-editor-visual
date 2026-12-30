@@ -23,7 +23,11 @@ try {
     window.suggestionEditor.document = new window.MewEditorCore.DocumentModel({ model: window.suggestionEditor.getModel() });
     const registerAction = monaco.languages.registerCodeActionProvider;
     const registerCompletion = monaco.languages.registerCompletionItemProvider;
-    monaco.languages.registerCodeActionProvider = (...args) => { window.actionProvider = args[1]; return registerAction(...args); };
+    monaco.languages.registerCodeActionProvider = (...args) => {
+      window.actionProvider = args[1];
+      const registration = registerAction(...args);
+      return { dispose() { window.actionRemoved = true; registration.dispose(); } };
+    };
     monaco.languages.registerCompletionItemProvider = (...args) => { window.completionProvider = args[1]; return registerCompletion(...args); };
     window.plans = model => {
       const match = /WRONGx?/.exec(model.getValue());
@@ -65,7 +69,7 @@ try {
       return { completion, action: count, texts: completions.map(value => value.insertText), actions: actions.length };
     } finally { model.getValue = getValue; ReplacementReview.bindSuggestions(suggestionEditor, plans); }
   });
-  assert.deepEqual(reads, { completion: 1, action: 0, texts: ['RIGHT', 'OTHER'], actions: 2 }, 'completion and code actions share one source snapshot for this document version');
+  assert.deepEqual(reads, { completion: 0, action: 0, texts: ['RIGHT', 'OTHER'], actions: 2 }, 'completion and code actions share one source snapshot for this document version');
   assert.equal(await page.evaluate(() => actionProvider.provideCodeActions(
     suggestionEditor.getModel(), new monaco.Range(1, 3, 1, 3)).actions[0].title), 'RIGHT');
   await page.evaluate(() => suggestionEditor.setPosition({ lineNumber: 1, column: 8 }));
@@ -317,6 +321,20 @@ try {
     return { deduplicated, cancelled, stayedClosed, retainedNewer, openedNewer };
   });
   assert.deepEqual(pending, { deduplicated: true, cancelled: true, stayedClosed: true, retainedNewer: true, openedNewer: true });
+  assert.deepEqual(await page.evaluate(() => {
+    let enabled = true;
+    const unregister = ReplacementReview.register({ id: 'test-setting', label: 'Test setting', toggleOnly: true,
+      isEnabled: () => enabled, setEnabled(value) { enabled = value; } });
+    const input = document.querySelector('#replacementFeatures input[value="test-setting"]');
+    const action = () => suggestionEditor.getAction('replacement-review.toggle.test-setting');
+    const initial = action();
+    ReplacementReview.refreshMenu();
+    const stable = input.isConnected && initial === action();
+    input.click();
+    const toggled = !enabled && !input.checked && action() !== initial;
+    unregister();
+    return [!window.actionRemoved, stable, toggled, !input.isConnected && !action()];
+  }), [true, true, true, true], 'keep code actions and unchanged menu entries until their owner is removed');
   assert.deepEqual(errors, []);
   console.log('PASS: typing-only completion, replacement-only titles, native selected-action preview/escape, compact quick fixes, preview persistence, outside dismissal, apply/undo, stale and read-only filtering');
 } finally {

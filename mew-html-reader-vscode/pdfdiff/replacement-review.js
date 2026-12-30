@@ -2,7 +2,7 @@ const t = typeof module === "object" && module.exports ? require("../i18n.js") :
 // VS Code owns source UI and edits; PdfLocator supplies every candidate.
 if (typeof module === 'object' && module.exports) {
   const vscode = require('vscode');
-  const { sameUri, validateReviewEdits, reviewDecorationGroups } = require('../reader-core.cjs');
+  const { sameUri, validateReviewEdits } = require('../reader-core.cjs');
   function selectionRequest(reader, document, range) {
     if (range.isEmpty || !reader.panel || !sameUri(document.uri, reader.current?.uri)
       || !sameUri(reader.current.volume.pdfUri, reader.panelPdfUri)) return;
@@ -33,12 +33,6 @@ if (typeof module === 'object' && module.exports) {
   module.exports.attach = (reader, panel, source) => {
     const subscriptions = [], previews = new Map();
     let hovers = null, plans = null, popup = null, token = 0, disposed = false, preferenceWrite = Promise.resolve();
-    let returningToSource = panel.active, savedSelection;
-    function rememberSelection(editor) {
-      if (!editor || !sameUri(editor.document.uri, reader.current?.uri)) return;
-      savedSelection = editor.selection.isEmpty ? null : { editor, version: editor.document.version, selections: editor.selections };
-    }
-    rememberSelection(source.editors()[0]);
     const current = (data, document) => data?.version === document.version && sameUri(document.uri, data.uri);
     const hoverMarkdown = value => {
       const markdown = new vscode.MarkdownString(typeof value === 'string' ? value : value.value);
@@ -150,40 +144,32 @@ if (typeof module === 'object' && module.exports) {
         return items;
       }
     }), vscode.commands.registerCommand('mewReader.reviewPlan', (id, index, action) => runPlan(id, index, action).catch(reader.report)));
+    let returningToSource = panel.active;
     subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => {
       if (!editor || panel.active) returningToSource = true;
     }));
-    if (panel.onDidChangeViewState) subscriptions.push(panel.onDidChangeViewState(() => {
-      if (panel.active) returningToSource = true;
-    }));
-    if (vscode.window.onDidChangeWindowState) subscriptions.push(vscode.window.onDidChangeWindowState(state => {
-      if (!state.focused) returningToSource = true;
-    }));
     subscriptions.push(vscode.window.onDidChangeTextEditorSelection(event => {
-      const { document, selection } = event.textEditor;
+      const editor = event.textEditor, { document, selection } = editor;
       const mouse = event.kind === vscode.TextEditorSelectionChangeKind.Mouse;
       const interactive = mouse || event.kind === vscode.TextEditorSelectionChangeKind.Keyboard;
-      const editor = event.textEditor;
-      const returning = returningToSource && mouse;
+      const isSource = sameUri(document.uri, reader.current?.uri);
+      const returning = mouse && returningToSource && panel.visible && selection.isEmpty && isSource;
       if (interactive) returningToSource = false;
-      // Native editor events arrive after the activation click has collapsed the selection.
-      if (returning && panel.visible && selection.isEmpty && savedSelection?.editor === editor
-        && savedSelection.version === document.version && sameUri(document.uri, reader.current?.uri)) {
-        editor.selections = savedSelection.selections;
-        return;
-      }
-      rememberSelection(editor);
-      void source.publish(interactive && !panel.active && editor === vscode.window.activeTextEditor
-        && sameUri(document.uri, reader.current?.uri)).catch(reader.report);
+      const userSelection = !returning && interactive && !panel.active && editor === vscode.window.activeTextEditor;
+      void source.publish(userSelection && isSource).catch(reader.report);
       if (popup && (interactive || !current(popup, document) || !popup.range.contains(selection.active))) popup = null;
-      if (mouse && !returning) void panel.webview.postMessage({ type: 'reviewClose' });
-      if (panel.active || !interactive || event.textEditor !== vscode.window.activeTextEditor) return;
+      if (mouse) void panel.webview.postMessage({ type: returning ? 'reviewSourceFocus' : 'reviewClose' });
+      if (!userSelection) return;
       if (current(hovers, document) && hovers.items.some(mark => mark.range.intersection(selection)))
         void vscode.commands.executeCommand('editor.action.showHover', { focus: 'noAutoFocus' }).then(undefined, reader.report);
     }));
     subscriptions.push(panel.webview.onDidReceiveMessage(message => {
-      if (!['reviewPreference', 'reviewDecorations', 'reviewPlans', 'reviewHover', 'reviewPreview', 'reviewApply', 'reviewSave'].includes(message?.type)) return;
-      const focusRevision = message.type === 'reviewHover' && message.focus ? ++reader.focusRevision : reader.focusRevision;
+      if (message?.type === 'focusPdf') returningToSource = true;
+      if (!['reviewPreference', 'reviewSelection', 'reviewFocus', 'reviewDecorations', 'reviewPlans', 'reviewHover',
+        'reviewPreview', 'reviewApply', 'reviewSave'].includes(message?.type)) return;
+      const focus = message.type === 'reviewFocus' || message.type === 'reviewHover' && message.focus;
+      const revision = focus ? ++reader.focusRevision : reader.focusRevision;
+      const active = () => !disposed && reader.panel === panel && revision === reader.focusRevision;
       void (async () => {
         if (disposed || reader.panel !== panel) return;
         if (message.type === 'reviewPreference') {
@@ -196,58 +182,52 @@ if (typeof module === 'object' && module.exports) {
           return preferenceWrite = preferenceWrite.then(write, write);
         }
         const document = await source.document(message);
+        if (message.type === 'reviewSelection') {
+          if (active()) source.setSelections(message.selections);
+          return;
+        }
         if (message.type === 'reviewDecorations') {
           const items = [];
-          for (const group of reviewDecorationGroups(message.decorations).values()) for (const mark of group) {
-            if (!mark.hover.length) continue;
-            let range = source.range(mark.range);
+          source.setDecorations(message.decorations, (range, hover) => {
             if (range.isEmpty) {
               const at = range.start;
               range = new vscode.Range(at.line, Math.max(0, at.character - 1), at.line,
                 Math.min(document.lineAt(at.line).text.length, at.character + 1));
             }
-            items.push({ range, markdown: mark.hover.map(hoverMarkdown) });
-          }
+            items.push({ range, markdown: hover.map(hoverMarkdown) });
+          });
           hovers = { uri: document.uri, version: document.version, items };
           return;
         }
         if (message.type === 'reviewPlans') {
           plans = { uri: document.uri, version: document.version, token: ++token, items: message.plans }; return;
         }
-        if (message.type === 'reviewHover') {
-          const data = message.hover;
-          const hit = source.range(message.range);
-          if (focusRevision !== reader.focusRevision || (!message.focus && panel.active)) return;
-          const column = message.focus ? source.editors()[0]?.viewColumn ?? (await source.snapshot())?.layout?.sourceViewColumn ?? vscode.ViewColumn.Active : null;
-          if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision) return;
-          const selection = message.focus && new vscode.Selection(hit.end, hit.start);
-          const editor = message.focus ? await vscode.window.showTextDocument(document, {
-            viewColumn: column, selection,
-            preserveFocus: false, preview: false
+        if (focus || message.type === 'reviewHover') {
+          if (!active() || !focus && panel.active) return;
+          const hit = message.type === 'reviewHover' && source.range(message.range);
+          const selection = focus && hit ? new vscode.Selection(hit.end, hit.start) : undefined;
+          const editor = focus ? await vscode.window.showTextDocument(document, {
+            viewColumn: source.focusColumn(), selection, preserveFocus: false, preview: false
           }) : vscode.window.activeTextEditor;
-          if (!editor || editor.document !== document || !data) return;
-          await source.document(message);
-          // Auxiliary-window focus state can lag behind showTextDocument.
-          // An explicit handoff is guarded by its revision, not that old state.
-          if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision
-            || (!message.focus && (panel.active || vscode.window.activeTextEditor !== editor))) return;
-          if (!message.focus && !hit.intersection(editor.selection)) return;
+          if (!hit || !editor || editor.document !== document || !message.hover) return;
+          // Auxiliary-window focus state can lag behind an explicit handoff.
+          const currentHover = () => active() && document.version === message.version
+            && (focus || !panel.active && vscode.window.activeTextEditor === editor && hit.intersection(editor.selection));
+          if (focus) await source.document(message);
+          if (!currentHover()) return;
           // showTextDocument can return before the source selection catches up.
           if (selection && !selection.isEqual(editor.selection)) editor.selection = selection;
           await vscode.commands.executeCommand('editor.action.hideHover');
-          if (disposed || reader.panel !== panel || focusRevision !== reader.focusRevision
-            || (!message.focus && (panel.active || vscode.window.activeTextEditor !== editor))) return;
-          if (document.version !== message.version || (message.focus
-            ? !hit.contains(editor.selection.active) : !hit.intersection(editor.selection))) return;
-          const range = message.focus ? hit : hit.union(editor.selection);
-          popup = { uri: document.uri, version: document.version, range, markdown: data.map(hoverMarkdown) };
-          const show = () => vscode.commands.executeCommand('editor.action.showHover', { focus: message.focus ? 'autoFocusImmediately' : 'noAutoFocus' });
-          if (!message.focus) return show();
+          if (!currentHover() || focus && !hit.contains(editor.selection.active)) return;
+          const range = focus ? hit : hit.union(editor.selection);
+          popup = { uri: document.uri, version: document.version, range, markdown: message.hover.map(hoverMarkdown) };
+          const show = () => vscode.commands.executeCommand('editor.action.showHover', { focus: focus ? 'autoFocusImmediately' : 'noAutoFocus' });
+          if (!focus) return show();
           // Mouse movement during the window switch can dismiss the native hover.
           const target = popup;
           await show();
           await new Promise(resolve => setTimeout(resolve, 500));
-          if (popup !== target || focusRevision !== reader.focusRevision || reader.panel !== panel || panel.active
+          if (popup !== target || !active() || panel.active
             || vscode.window.activeTextEditor !== editor || !current(target, document) || !selection.isEqual(editor.selection)) return;
           return show();
         }
@@ -262,7 +242,7 @@ if (typeof module === 'object' && module.exports) {
         await source.reply(message, { result: true });
       })().catch(error => {
         if (message.id) void source.reply(message, { error: error.message }).catch(reader.report);
-        else if (['reviewDecorations', 'reviewPlans', 'reviewHover'].includes(message.type)) void source.publish().catch(reader.report);
+        else if (message.type !== 'reviewPreference') void source.publish().catch(reader.report);
         else reader.report(error);
       });
     }));
@@ -276,7 +256,8 @@ if (typeof module === 'object' && module.exports) {
   function create({ document = window.document, classes = {} }) {
     const { selection: selectionClass = 'review-highlight', pointer: pointerClass = 'review-pointer',
       caret: caretClass = 'review-caret', missing: missingClass } = classes;
-    const selectionAreas = new Map(), pointerAreas = new Map(), marks = new Map(), measurements = new WeakMap();
+    const selectionAreas = new Map(), pointerAreas = new Map(), measurements = new WeakMap();
+    let marks;
     return { measureHighlights, paintHighlight, clearHighlights, clearMarks, updateSource, selectionRange,
       getHighlight: (div, pointer = false) => (pointer ? pointerAreas : selectionAreas).get(div),
       dispose() { clearHighlights(); clearHighlights(true); clearMarks(); } };
@@ -379,40 +360,29 @@ if (typeof module === 'object' && module.exports) {
       }
     }
     function clearMarks() {
-      for (const state of marks.values()) { state.collection.clear(); state.subscription?.dispose(); }
-      marks.clear();
+      marks?.collection.clear();
+      marks = null;
     }
     function updateSource(editor, key, decorations) {
-      let state = marks.get(editor);
-      if (!state) {
-        state = { collection: editor.createDecorationsCollection() };
-        state.subscription = editor.onDidChangeModel?.(() => { state.key = null; state.collection.clear(); });
-        marks.set(editor, state);
+      // VSCodeController clears its collections when the source changes.
+      if (marks?.editor !== editor) {
+        clearMarks();
+        marks = { editor, collection: editor.createDecorationsCollection() };
       }
-      if (state.key?.length === key.length && key.every((value, i) => value === state.key[i])) return;
-      state.values = decorations();
-      state.collection.set(state.values);
-      editor.render?.(true);
-      state.key = key;
+      if (marks.key?.length === key.length && key.every((value, i) => value === marks.key[i])) return;
+      marks.collection.set(decorations());
+      marks.key = key;
     }
-    function selectionRange(editor, event, range) {
-      if (event?.source === 'replacement-review-close') return null;
-      // A text drag owns its full range, even when it ends on a diff marker.
-      if (!event?.lineRange && !range.isEmpty?.()) return null;
-      const state = marks.get(editor), position = event?.position || range.getStartPosition();
-      const node = editor.getDomNode?.(), box = event?.clientX !== undefined && node?.getBoundingClientRect();
-      for (let i = 0; i < (state?.collection.length || 0); i++) {
-        const mark = state.collection.getRange(i);
-        if (!mark) continue;
-        const hit = event?.lineRange ? mark.intersectRanges(event.lineRange) : mark.containsPosition(position)
-          && (mark.isEmpty() || event?.source === 'keyboard' || position.lineNumber !== mark.endLineNumber || position.column !== mark.endColumn
-            || box && event.clientX < box.left + editor.getScrolledVisiblePosition(position)?.left * box.width / node.offsetWidth);
-        // Missing text beside a space must also be reachable from that space.
-        if (hit || !event?.lineRange && mark.isEmpty() && position.lineNumber === mark.startLineNumber
-          && position.column + 1 === mark.startColumn && /^\s$/u.test(editor.getModel().getValueInRange({
-            startLineNumber: position.lineNumber, startColumn: position.column,
-            endLineNumber: mark.startLineNumber, endColumn: mark.startColumn })))
-          return { range: mark, item: state.values[i]?.reviewItem };
+    function selectionRange(editor, _event, range) {
+      if (marks?.editor !== editor || !range.isEmpty()) return null;
+      const { startLineNumber: line, startColumn: column } = range;
+      for (const { range: mark, reviewItem } of marks.collection.values()) {
+        const { startLineNumber: a, startColumn: from, endLineNumber: b, endColumn: to } = mark;
+        if (line < a || line > b || line === b && column > to) continue;
+        // A caret on the space just before an insertion can also select it.
+        if (line > a || column >= from || a === b && from === to && column + 1 === from
+          && /^\s$/u.test(editor.getModel().getValueInRange({ ...mark, startColumn: column })))
+          return { range: mark, item: reviewItem };
       }
       return null;
     }
@@ -423,11 +393,10 @@ if (typeof module === 'object' && module.exports) {
 (() => {
   'use strict';
   const providers = new Map();
-  let session = null, generation = 0, disposals = [], lastRequest = null;
+  let session = null, generation = 0, lastRequest = null;
   let noticeLayout = null, manualTimer = null;
   let placementFrame = null;
   let panelMoved = false;
-  let returningToWindow = false;
   const menu = document.getElementById('replacementFeatures');
   const panel = document.createElement('section');
   panel.className = 'replacement-review compact'; panel.hidden = true;
@@ -445,19 +414,35 @@ if (typeof module === 'object' && module.exports) {
   function bindSuggestions(editor, provide, plans) {
     editor.bindReviewSuggestions(provide, () => session?.context.editor === editor && valid() ? session : null, plans);
   }
-  function valid() {
-    return session && !session.stale && session.context.editor.document === session.context.documentModel
-      && session.context.snapshot === session.context.documentModel.snapshot
-      && (!session.provider.isCurrent || session.provider.isCurrent(session.context));
+  function currentContext({ provider, context }) {
+    return context.editor.document === context.documentModel && context.snapshot === context.documentModel.snapshot
+      && (!provider.isCurrent || provider.isCurrent(context));
   }
-  function validateCandidates(result) {
+  function valid() { return session && !session.stale && currentContext(session); }
+  function candidates(provider, context) {
+    const prepared = context.request?.snapshot, previous = prepared?.context;
+    if (previous?.model === context.model && previous.source === context.source && previous.version === context.version)
+      return prepared;
+    return provider.locator ? provider.locator.reviewItems(context) : provider.provide(context);
+  }
+  function reviewQueue(result, { provider, context, resumeOffset } = {}) {
     const items = result.items || result, positions = new Map();
-    for (const [index, item] of items.entries()) {
+    let position = items.length;
+    for (const [at, item] of items.entries()) {
       if (typeof item.id !== 'string' || positions.has(item.id) || !item.options?.length)
         throw new Error(t`候选必须有唯一 id 和修改选项`);
-      positions.set(item.id, index);
+      positions.set(item.id, at);
+      if (resumeOffset === undefined || position !== items.length) continue;
+      if (item.pdfSource) {
+        const { index, start, end } = item.pdfSource;
+        if (index.starts[start] >= resumeOffset || index.ends[end - 1] > resumeOffset) position = at;
+      } else {
+        const range = item.range || provider.content({ context, items }, item).range;
+        if (range && (context.model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }) > resumeOffset
+          || context.model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn }) >= resumeOffset)) position = at;
+      }
     }
-    return { items, positions, selection: result.selection };
+    return { items, positions, selection: result.selection, position };
   }
   function toggle(provider, enabled) {
     if (!provider?.setEnabled || provider.available?.() === false) return;
@@ -465,45 +450,56 @@ if (typeof module === 'object' && module.exports) {
     if (!enabled && lastRequest?.id === provider.id) close();
     updateMenu();
   }
-  window.addEventListener('message', event => {
-    if (event.data?.type !== 'reviewToggle') return;
-    const provider = providers.get(event.data.id);
-    toggle(provider, provider?.isEnabled?.() === false);
-  });
+  function addFeature(provider) {
+    if (!menu) return;
+    if (providers.size === 1) menu.replaceChildren();
+    const row = document.createElement('div'); row.className = 'review-feature';
+    if (provider.setEnabled) {
+      const label = document.createElement('label'), input = document.createElement('input');
+      input.type = 'checkbox'; input.value = provider.id;
+      input.setAttribute('aria-label', t`启用${provider.label}`);
+      input.onchange = () => toggle(provider, input.checked);
+      label.append(input);
+      if (provider.toggleOnly) label.append(document.createTextNode(provider.label));
+      row.append(label);
+    }
+    if (!provider.toggleOnly) {
+      const actionable = provider.locator || provider.provide;
+      const button = document.createElement(actionable ? 'button' : 'span');
+      button.textContent = provider.label;
+      if (actionable) {
+        button.type = 'button';
+        button.onclick = () => {
+          const overflow = menu.closest('details');
+          if (overflow) overflow.open = false;
+          void open(provider.id);
+        };
+      }
+      row.append(button);
+    }
+    menu.append(row);
+    return row;
+  }
   function updateMenu() {
     if (!menu) return;
-    menu.replaceChildren();
-    if (!providers.size) { const hint = document.createElement('span'); hint.textContent = t`暂无可用的审阅功能`; menu.append(hint); }
-    for (const provider of providers.values()) {
-      const row = document.createElement('div'); row.className = 'review-feature';
-      if (provider.setEnabled) {
-        const label = document.createElement('label'), input = document.createElement('input');
-        input.type = 'checkbox'; input.checked = provider.isEnabled?.() !== false;
-        input.disabled = provider.available?.() === false;
-        input.setAttribute('aria-label', t`启用${provider.label}`);
-        input.onchange = () => toggle(provider, input.checked);
-        label.append(input);
-        if (provider.toggleOnly) label.append(document.createTextNode(provider.label));
-        row.append(label);
-      }
-      if (provider.toggleOnly) { menu.append(row); continue; }
-      const button = document.createElement((provider.locator || provider.provide) ? 'button' : 'span'); button.textContent = provider.label;
-      if (provider.locator || provider.provide) { button.type = 'button'; button.onclick = () => { const overflow = menu.closest('details'); if (overflow) overflow.open = false; void open(provider.id); }; }
-      row.append(button); menu.append(row);
+    if (!providers.size) menu.textContent = t`暂无可用的审阅功能`;
+    for (const input of menu.querySelectorAll('input')) {
+      const provider = providers.get(input.value);
+      input.checked = provider.isEnabled?.() !== false;
+      input.disabled = provider.available?.() === false;
     }
   }
-  function close(dismiss = true, restoreFocus = true, position = null) {
+  function close(dismiss = true, restoreFocus = true) {
     panelMoved = false;
     cancelAnimationFrame(placementFrame); placementFrame = null;
     clearTimeout(manualTimer); manualTimer = null;
     ++generation; lastRequest?.controller?.abort();
-    disposals.splice(0).forEach(dispose => dispose());
     panel.hidden = true; lastRequest = null; noticeLayout = null;
     const previous = session, context = previous?.context; session = null;
     previous?.provider.onClose?.(context, dismiss);
-    if (dismiss && previous && context.editor.getModel() === context.model) {
+    if (dismiss && restoreFocus && previous && context.editor.getModel() === context.model) {
       const selected = context.editor.getSelection();
-      if (selected && (position || restoreFocus && !selected.isEmpty())) context.editor.setPosition(position || selected.getPosition(), 'replacement-review-close');
+      if (!selected.isEmpty()) context.editor.setPosition(selected.getPosition());
     }
   }
   function stale(event) {
@@ -532,24 +528,9 @@ if (typeof module === 'object' && module.exports) {
     if (editor.getModel() !== model || provider.available?.(editor) === false) return;
     const { snapshot } = documentModel, request = ++generation;
     const context = { ...previous, ...snapshot, snapshot, request: { side: previous.request?.side } };
-    return saved.refreshTask = Promise.resolve().then(() =>
-      provider.locator ? provider.locator.reviewItems(context) : provider.provide(context)
-    ).then(result => {
-      if (session !== saved || request !== generation) return false;
-      if (model.getValue() !== snapshot.source || model.getVersionId?.() !== snapshot.version) return false;
-      if (provider.isCurrent && !provider.isCurrent(context)) return false;
-      const queue = validateCandidates(result);
-      queue.position = queue.items.findIndex(item => {
-        if (item.pdfSource) {
-          const { index, start, end } = item.pdfSource;
-          return index.starts[start] >= saved.resumeOffset || index.ends[end - 1] > saved.resumeOffset;
-        }
-        const range = item.range || provider.content({ context, items: queue.items }, item).range;
-        return range && (model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }) > saved.resumeOffset
-          || model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn }) >= saved.resumeOffset);
-      });
-      if (queue.position < 0) queue.position = queue.items.length;
-      Object.assign(saved, queue, { context, stale: false });
+    return saved.refreshTask = Promise.resolve().then(() => candidates(provider, context)).then(result => {
+      if (session !== saved || request !== generation || !currentContext({ provider, context })) return;
+      Object.assign(saved, reviewQueue(result, { provider, context, resumeOffset: saved.resumeOffset }), { context, stale: false });
       render(true);
     }).catch(error => {
       if (session === saved && request === generation) message(error.message);
@@ -575,15 +556,11 @@ if (typeof module === 'object' && module.exports) {
     get('next').disabled = blocked || last >= items.length - 1;
     get('position').textContent = session && !selection?.readOnly ? `${number} / ${items.length}` : '';
   }
-  function subscribe(target, event, callback) {
-    const listener = target[event]?.(callback);
-    if (listener) disposals.push(() => listener.dispose());
-  }
   async function open(id, suppliedEditor, focusId, fallbackPosition = 0, requestData = null) {
     const provider = providers.get(id), target = suppliedEditor || window.readerMonaco.editor;
     if (!requestData && !focusId) requestData = provider?.menuRequest?.(target);
-    const placement = provider?.presentation?.({ editor: target, request: requestData });
-    close(false); noticeLayout = placement;
+    close(false);
+    noticeLayout = provider?.presentation?.({ editor: target, request: requestData });
     lastRequest = { id, editor: target, focusId };
     panel.hidden = false;
     get('prev').parentElement.hidden = false;
@@ -591,34 +568,19 @@ if (typeof module === 'object' && module.exports) {
     get('comparison').replaceChildren();
     controls();
     if (!provider || !target?.getModel() || provider.available?.(target) === false) { message(t`编辑器或审阅文档尚未就绪。`); place(); return; }
-    bindSuggestions(target);
     if (!requestData?.snapshot?.selection?.readOnly && provider.isEnabled?.() === false) { message(t`请先在菜单中启用此功能。`); place(); return; }
     const request = ++generation, controller = lastRequest.controller = new AbortController();
-    const model = target.getModel(), snapshot = target.document.snapshot, { source, version } = snapshot;
-    const context = { ...requestData?.snapshot?.context, editor: target, model, source, version,
+    const snapshot = target.document.snapshot;
+    const context = { ...requestData?.snapshot?.context, editor: target, model: target.getModel(), ...snapshot,
       signal: controller.signal, documentModel: target.document, snapshot, request: requestData };
-    subscribe(target, 'onDidChangeModel', () => close());
-    subscribe(target, 'onDidDispose', () => close(false, false));
-    subscribe(target, 'onDidChangeModelContent', event => {
-      if (session?.action !== 'apply') stale(event);
-    });
     // Keep an opening session so typing while extraction runs schedules a fresh calculation.
     session = { provider, context, items: [], position: 0 };
-    if (placement?.container) {
-      const container = placement.container;
-      container.addEventListener('scroll', queuePlace); disposals.push(() => container.removeEventListener('scroll', queuePlace));
-      placement.eventBus?.on('textlayerrendered', queuePlace);
-      disposals.push(() => placement.eventBus?.off('textlayerrendered', queuePlace));
-    }
     message(t`正在计算候选…`); place(target);
     try {
-      const snapshot = requestData?.snapshot;
-      const result = snapshot?.context.model === model && snapshot.context.source === source && snapshot.context.version === version
-        ? snapshot : provider.locator ? await provider.locator.reviewItems(context) : await provider.provide(context);
+      const result = await candidates(provider, context);
       if (request !== generation || providers.get(id) !== provider) return;
-      if (target.getModel() !== model || model.getValue() !== source || model.getVersionId?.() !== version
-        || (provider.isCurrent && !provider.isCurrent(context))) { stale(); return; }
-      const queue = validateCandidates(result);
+      if (!currentContext(session)) { stale(); return; }
+      const queue = reviewQueue(result);
       queue.position = queue.selection?.queueRange[0] ?? queue.positions.get(focusId) ?? Math.max(0, Math.min(fallbackPosition, queue.items.length - 1));
       Object.assign(session, queue);
       render(!!requestData);
@@ -697,10 +659,10 @@ if (typeof module === 'object' && module.exports) {
       const sameInteraction = request?.interactionId !== undefined && request.interactionId === session.context.request?.interactionId;
       // Selection synchronization after our own navigation is not a new review request.
       if (sameInteraction && target.getSelection()?.equalsRange(session.anchor)) { place(target); return; }
-      const sameItem = current() && (session.selection
-        ? session.selection === request?.snapshot?.selection : request?.candidateId === current().id);
+      const item = current(), sameItem = item && (session.selection
+        ? session.selection === request?.snapshot?.selection : request?.candidateId === item.id);
       session.context.request = { ...session.context.request, ...request, side: session.context.request?.side };
-      if (sameItem || sameInteraction && session.provider.containsSelection?.(current(), request)) { place(target); return; }
+      if (sameItem || sameInteraction && session.provider.containsSelection?.(item, request)) { place(target); return; }
       const at = !session.selection && request?.candidateId ? session.positions?.get(focusId) : undefined;
       if (at !== undefined) {
         if (at === session.position) return place(target);
@@ -780,7 +742,8 @@ if (typeof module === 'object' && module.exports) {
     if (panel.hidden) return;
     get('switch').hidden = target?.splitView !== true;
     if (panelMoved) return;
-    const layout = session?.provider.presentation?.(session.context, current()) || noticeLayout;
+    const item = current();
+    const layout = item && session.provider.presentation?.(session.context, item) || noticeLayout;
     const rect = (layout?.container || document.getElementById('stage')).getBoundingClientRect();
     const left = Math.max(8, rect?.left || 8), right = Math.min(innerWidth - 8, rect?.right || innerWidth - 8);
     panel.style.width = 'max-content';
@@ -823,7 +786,7 @@ if (typeof module === 'object' && module.exports) {
     handle.onpointermove = move => {
       if (!handle.hasPointerCapture(move.pointerId)) return;
       panelMoved = true;
-      const bounds = (session?.provider.presentation?.(session.context, current()) || noticeLayout).container.getBoundingClientRect();
+      const bounds = (noticeLayout?.container || document.getElementById('stage')).getBoundingClientRect();
       panel.style.left = `${Math.max(bounds.left, Math.min(bounds.right - panel.offsetWidth, move.clientX - dx))}px`;
       panel.style.top = `${Math.max(bounds.top, Math.min(bounds.bottom - panel.offsetHeight, move.clientY - dy))}px`;
     };
@@ -839,27 +802,37 @@ if (typeof module === 'object' && module.exports) {
   get('prev').onclick = () => navigate(-1);
   get('next').onclick = () => navigate(1);
   get('save').onclick = () => apply();
-  panel.addEventListener('keydown', event => { event.stopPropagation(); if (event.key === 'Escape') close(); });
+  panel.addEventListener('keydown', event => event.stopPropagation());
+  let returningToWindow = false;
   window.addEventListener('blur', () => { if (!document.hasFocus()) returningToWindow = true; });
+  window.addEventListener('message', event => {
+    if (event.data?.type === 'reviewSourceFocus') returningToWindow = true;
+    if (event.data?.type === 'reviewToggle') {
+      const provider = providers.get(event.data.id);
+      toggle(provider, provider?.isEnabled?.() === false);
+    }
+  });
   window.addEventListener('keydown', event => {
+    if (!['Alt', 'Control', 'Meta', 'Shift'].includes(event.key) && !event.altKey) returningToWindow = false;
     if (event.key === 'Escape' && !event.isComposing && !panel.hidden) {
       event.preventDefault(); close(true, false);
     }
-    if (document.hasFocus() && !['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)
-      && !(event.key === 'Tab' && event.altKey)) returningToWindow = false;
+  }, true);
+  window.addEventListener('pointerdown', event => {
+    event.keepReview = !panel.hidden && (returningToWindow || !document.hasFocus())
+      && event.button === 0 && !event.composedPath().includes(panel);
+    returningToWindow = false;
   }, true);
   // Close after the PDF viewer updates interactionId, so pointerup cannot
   // reopen the dismissed passage as a new interaction.
-  window.addEventListener('pointerdown', event => {
-    event.returningToWindow = returningToWindow || !document.hasFocus();
-    returningToWindow = false;
-  }, true);
   document.addEventListener('pointerdown', event => {
-    if (!event.returningToWindow && !panel.hidden && !event.composedPath().includes(panel)) close(true, false);
+    if (!event.keepReview && !panel.hidden && !event.composedPath().includes(panel)) close(true, false);
   });
   new ResizeObserver(queuePlace).observe(panel);
-  window.addEventListener('resize', queuePlace);
-  document.fonts?.addEventListener('loadingdone', queuePlace);
+  // One native controller lives for the whole webview and disposes its listeners on pagehide.
+  window.readerMonaco.onDidChangeModelContent(event => {
+    if (session?.action !== 'apply') stale(event);
+  });
   window.addEventListener('pagehide', () => close(false, false));
   window.ReplacementReview = {
     open, openForSelection, close, bindSuggestions, showHover, refreshMenu: updateMenu, refreshPresentation: queuePlace,
@@ -868,8 +841,10 @@ if (typeof module === 'object' && module.exports) {
     register(provider) {
       if (!provider?.id || (!provider.locator && typeof provider.provide !== 'function' && typeof provider.setEnabled !== 'function')) throw new Error(t`功能需要 id 和 locator、provide(context) 或 setEnabled(enabled)`);
       if (providers.has(provider.id)) throw new Error(t`审阅功能已注册：${provider.id}`);
-      providers.set(provider.id, provider); updateMenu();
-      return () => { if (lastRequest?.id === provider.id) close(); providers.delete(provider.id); updateMenu(); };
+      providers.set(provider.id, provider);
+      const row = addFeature(provider);
+      updateMenu();
+      return () => { if (lastRequest?.id === provider.id) close(); row?.remove(); providers.delete(provider.id); updateMenu(); };
     }
   };
   updateMenu();

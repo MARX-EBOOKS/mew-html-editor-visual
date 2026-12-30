@@ -308,13 +308,14 @@ test('review popup navigates immediately without full model reads and coalesces 
     await page.evaluate(() => {
       let value = 'Alpha Beta', version = 1, selection;
       const node = document.getElementById('pdf'), rect = node.getBoundingClientRect.bind(node);
-      window.modelReads = 0; window.layoutReads = 0;
+      window.modelReads = 0; window.layoutReads = 0; window.presentations = 0;
       node.getBoundingClientRect = () => { layoutReads++; return rect(); };
       const documentModel = new window.MewEditorCore.DocumentModel({ model: { getValue: () => { modelReads++; return value; }, getVersionId: () => version,
-        getOffsetAt: position => position.column - 1 } }), model = documentModel.model;
+        validateRange: range => range, getOffsetAt: position => position.column - 1 } }), model = documentModel.model;
       const subscriptions = new Map();
       const listen = name => callback => { subscriptions.set(name, callback); return { dispose: () => subscriptions.delete(name) }; };
       window.testEditor = { getDomNode: () => node, document: documentModel, getModel: () => model, getSelection: () => selection,
+        createDecorationsCollection: () => ({ set() {}, clear() {} }),
         setSelection: range => { selection = range; }, revealRangeInCenterIfOutsideViewport() {}, focus() {},
         onDidChangeModel: listen('model'), onDidChangeModelContent: listen('content'), onDidScrollChange: listen('scroll') };
       window.readerMonaco = { editor: testEditor };
@@ -326,8 +327,11 @@ test('review popup navigates immediately without full model reads and coalesces 
       await PdfReviewReady;
       ReplacementReview.register({ id: 'perf', label: 'Performance fixture', compact: true,
         provide: () => ['first', 'second'].map(id => ({ id, options: [{ id: 'keep', edits: [] }] })),
-        presentation: (context, item) => ({ side: 'pdf', container: document.getElementById('pdf'),
-          anchor: { left: 20, top: item?.id === 'second' ? 600 : 300, bottom: item?.id === 'second' ? 620 : 320 } }),
+        presentation(context, item) {
+          presentations++;
+          const top = item?.id === 'second' ? 600 : 300;
+          return { side: 'pdf', container: document.getElementById('pdf'), anchor: { left: 20, top, bottom: top + 20 } };
+        },
         content: () => ({ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 6 }, expanded: false }),
         apply: state => ({ items: state.items.slice(1), position: 0 })
       });
@@ -336,19 +340,20 @@ test('review popup navigates immediately without full model reads and coalesces 
     const result = await page.evaluate(async () => {
       const panel = document.querySelector('.replacement-review'), next = panel.querySelector('[data-next]'), prev = panel.querySelector('[data-prev]');
       const firstTop = panel.getBoundingClientRect().top;
-      modelReads = 0;
+      modelReads = presentations = 0;
       next.click();
       const nextTop = panel.getBoundingClientRect().top;
       for (let i = 0; i < 20; i++) { prev.click(); next.click(); }
-      const reads = modelReads;
+      const reads = modelReads, placements = presentations;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       layoutReads = 0; burstScroll();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return { firstTop, nextTop, reads, layouts: layoutReads, position: panel.querySelector('[data-position]').textContent };
+      return { firstTop, nextTop, reads, placements, layouts: layoutReads, position: panel.querySelector('[data-position]').textContent };
     });
     assert.notEqual(result.nextTop, result.firstTop, 'navigation places the popup at the current item synchronously');
     assert.equal(result.position, '2 / 2');
     assert.equal(result.reads, 0, 'version checks never read the full model during navigation');
+    assert.equal(result.placements, 41, 'each navigation computes its presentation once');
     assert.equal(result.layouts, 1, 'forty scroll notifications share one placement');
     await page.evaluate(() => editSource());
     await page.waitForFunction(() => !document.querySelector('[data-apply]').disabled);

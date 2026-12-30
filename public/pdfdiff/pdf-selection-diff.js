@@ -33,7 +33,8 @@ class diffIndex {
     if (wordwise && confirmed && (layout || this.distance > 128)) {
       const last = parts.at(-1), end = pdf.trimEnd().length;
       if (layout && last?.changed && !last.html && parts.length > 2 && /^\s\p{L}{1,2}$/u.test(parts.at(-2).html)) return null;
-      const local = parts.every(p => !p.changed || Math.max(p.html.length, p.pdf.length) <= 2 ||
+      // With layout breaks, confirm longer edits against the block anchors below.
+      const local = parts.every((p, i) => !p.changed || !layout && this.localEdit(i) ||
         Math.max(significantText(p.html).length, significantText(p.pdf).length) <= 2 ||
         layout && !p.html && p.end < html.length && !/\s/u.test(p.pdf) && /\S/u.test(html[p.start - 1] || '') ||
         layout && end && !p.pdf && (!p.targetStart || p.targetEnd >= end));
@@ -49,6 +50,20 @@ class diffIndex {
     if (confirmed) return this;
     const shared = parts.reduce((n, part) => n + (part.changed ? 0 : significantText(part.html).length), 0);
     return shared > (budget === Infinity ? 0 : this.distance) ? this : null;
+  }
+  // Keep edits attached to a shared word, not a coincidental letter in OCR noise.
+  localEdit(i) {
+    const { html, pdf } = this.parts[i], before = this.parts[i - 1], after = this.parts[i + 1];
+    const left = before?.changed ? '' : before?.html || '', right = after?.changed ? '' : after?.html || '';
+    // Punctuation must lead back into shared text, not consume a detached label.
+    if (/^\p{P}+$/u.test(pdf.trim()) && /^\p{P}*$/u.test(html))
+      return !!left.trim() && (html && /\p{L}/u.test(right) || /^\p{P}/u.test(right));
+    // A changed label needs shared text on both sides, not just a matching number.
+    if (/^\p{N}+$/u.test(html) && /^\p{N}+$/u.test(significantText(pdf)))
+      return /\p{L}/u.test(left) && /\p{L}/u.test(right);
+    const word = html && pdf ? /^[\p{L}\p{M}\p{N}]+$/u : /^[\p{L}\p{M}]+$/u;
+    return word.test(html + pdf) && (/\p{L}$/u.test(left) || /^\p{L}/u.test(right))
+      && (/\p{L}/u.test(left) && /\p{L}/u.test(right) || /\p{L}\s+\p{L}/u.test(left) || /\p{L}\s+\p{L}/u.test(right));
   }
   // Reuse the aligned path, including normalized-only changes between review candidates.
   selection(source, target, items, missing = false) {
@@ -218,8 +233,10 @@ class diffIndex {
     const lettered = /[\p{L}\p{N}]/u;
     // A substitution between ignored separators is not part of the next correction.
     const separator = (a, b) => !a.trim() && !significantText(b);
-    const separate = changed && last?.changed && (html && pdf && last.html && last.pdf &&
-      separator(last.html, last.pdf) !== separator(html, pdf)
+    // Once OCR ends, a deleted word separator starts an omission, not a longer substitution.
+    const separate = changed && last?.changed && (
+      !pdf && html === ' ' && last.pdf && last.html && !this.pdf.slice(last.targetEnd).trim()
+      || html && pdf && last.html && last.pdf && separator(last.html, last.pdf) !== separator(html, pdf)
       || !joinSpaces && (blank(last.html, last.pdf) && lettered.test(html + pdf)
         || blank(html, pdf) && lettered.test(last.html + last.pdf)));
     if (changed && !pdf && last?.changed === false && previous?.changed && !previous.pdf && /^[\p{L}\p{N}]+$/u.test(last.html) && html.endsWith(last.html)) {
@@ -405,7 +422,8 @@ function commonRun(from, to, a, x, step, limit = step < 0 ? Math.min(a, x) : Mat
   while (n < limit && from[a] === to[x]) { n++; a += step; x += step; }
   return n;
 }
-function extendPageRange(from, to, a, x, step, word = /^[\p{L}\p{N}\p{Pd}]{2}$/u) {
+function extendPageRange(from, to, a, x, step, word = /^[\p{L}\p{N}\p{Pd}]{2}$/u, path, base = 0) {
+  if (step < 0 ? !a : a === from.length) return [a, x];
   const offset = step < 0 ? -1 : 0;
   // The first pass can also align standalone separators and cross unmatched layout spaces.
   const dash = ch => ch === '-' || ch === '–' || ch === '—';
@@ -422,7 +440,15 @@ function extendPageRange(from, to, a, x, step, word = /^[\p{L}\p{N}\p{Pd}]{2}$/u
     else if (r && to[j + step * 2] === left) x += step * 2;
     else if (left === ' ' && same(from[i + step], right)) a += step;
     else if (right === ' ' && same(to[j + step], left)) x += step;
-    else break;
+    else if (path) {
+      // A rejected page can still have an ordered path at this exact pair of offsets.
+      const k = step > 0 ? lowerBound(path.parts, x, p => p.start) : lowerBound(path.parts, x + 1, p => p.end) - 1;
+      const part = path.parts[k];
+      if (!part?.changed || part.targetStart < base || part.targetEnd > base + from.length
+        || (step > 0 ? part.start !== x || part.targetStart !== base + a : part.end !== x || part.targetEnd !== base + a)
+        || !path.localEdit(k)) break;
+      a += step * part.pdf.length; x += step * part.html.length;
+    } else break;
   }
   if (!word) {
     // At a layout boundary, bridge a single OCR substitution only inside a shared word.

@@ -60,8 +60,10 @@ function checkReading({ source, target, items }, name) {
 }
 
 export const readings = {
+  'ME04-099': ['sent exists', 's e n t e x i s t s'], 'ME04-483': ['4 (1848) heilige', '- 2 (1848) heilige'],
   'ME04-158': ['sagt'], 'ME04-233': ['ganz einfach'], 'ME06-292': ['Also mehr als die gesetzlichen'],
   'ME08-094': ['August'], 'ME08-385': ['das Kabinett'],
+  'ME08-449': ['Protokollbuch befindliche Unterschrift', 'Pro-\ntökollbuch befindliche Unterschrift'],
   'ME08-432': ['Man verstehe', '^ * ? ye r s ^e he'], 'ME08-457': ['Roten', 'p  ^ " ^ "'],
   'ME23-109': ['14 704 000'], 'ME23-694': ['Schornsteins'],
   'ME23-702': ['Geschichte der Preise'], 'ME32-018': ['Prokesch-Osten', 'Pro-\nkesch-Osten'],
@@ -71,6 +73,9 @@ export const readings = {
   'ME32-496': ['Letzten Dienstag'], 'ME32-524': ['Beste Grüße an Euch alle.'],
   'ME33-006': ['etwas'], 'ME33-027': ['französischen Sektion'], 'ME33-036': ['Smith'],
   'ME33-049': ['Verteidigung'],
+  'ME38-289': ['3 auf der Höhe\n\r\n4 des „Kapitals“', '3 auf der Höhe-* des „Kapitals*'],
+  'ME39-048': ['Protegé Malons', 'Protegö\nMalons'], 'ME39-083': ['2 Sevlijevo'],
+  'ME39-446': ['Zugangsmöglichkeit zu', 'Zugangsgelegenheit zu'],
   'ME34-170': ['uveličenie svojich naslaždenij... gotov byl dlja vysšago naslaždenija otrečsja',
     'uvelicenie svojich naslazdenij... gotoy byl dlja vyssago naslazdenija otrecsja']
 };

@@ -597,10 +597,10 @@
         prevFileBtn.disabled = !previous;
         nextFileBtn.disabled = !next;
       },
-      notify(message, persistent = false) {
+      notify(message, important = false) {
         clearTimeout(timer);
         status.textContent = status.title = message || '';
-        if (message && !persistent) timer = setTimeout(() => { status.textContent = status.title = ''; }, 2600);
+        if (message) timer = setTimeout(() => { status.textContent = status.title = ''; }, important ? 6000 : 2600);
       },
       setPosition(line, column) { positionInfo.textContent = `Ln ${line}, Col ${column}`; },
       setLanguage(text) { languageInfo.textContent = text; },

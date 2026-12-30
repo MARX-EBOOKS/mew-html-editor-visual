@@ -397,6 +397,7 @@ class PdfConnections {
       const first = start && lowerBound(pdf.starts, start);
       const header = first && pdf.text.startsWith(html.text.trimStart().split(' ', 1)[0], first)
         && !html.text.includes(pdf.text.slice(0, first).trim());
+      if (header) alignment.offset = first;
       if (this.remember(0, this.raw.length, page, header ? start : 0, pageEnd, alignment)) return;
     }
     const blocks = [0, ...breaks, pageEnd], ordered = !layout && !partial;
@@ -406,8 +407,9 @@ class PdfConnections {
       const anchor = Math.max(sourceBegin, html.starts[range.start]);
       if (state.ranges.some(pair => !pair.recovered && covers(pair, anchor, html.ends[range.end - 1]))) continue;
       const { block, begin, stop } = range, text = pdf.text.slice(begin, stop);
-      const [pdfStart, htmlStart] = extendPageRange(text, html.text, range.at - begin, range.start, -1, word);
-      const [pdfStop, htmlStop] = extendPageRange(text, html.text, range.targetEnd - begin, range.end, 1, word);
+      const base = begin - (alignment.offset ?? 0);
+      const [pdfStart, htmlStart] = extendPageRange(text, html.text, range.at - begin, range.start, -1, word, alignment.path, base);
+      const [pdfStop, htmlStop] = extendPageRange(text, html.text, range.targetEnd - begin, range.end, 1, word, alignment.path, base);
       let start = html.starts[htmlStart], end = html.ends[htmlStop - 1];
       let targetStart = pdf.starts[begin + pdfStart], targetEnd = pdf.ends[begin + pdfStop - 1];
       // An extension across a paragraph boundary must agree beyond the first token.
@@ -416,8 +418,8 @@ class PdfConnections {
         && singleWord(this.raw.slice(h, end)) && singleWord(page.raw.slice(p, targetEnd)))
         [end, targetEnd] = [html.ends[lowerBound(html.starts, h - 1) - 1], pdf.ends[lowerBound(pdf.starts, p - 1) - 1]];
       // Complete the two margins only when the line itself confirms the extension.
-      const left = lineStart(this.raw, start), top = Math.max(blocks[block], lineStart(page.raw, targetStart));
-      const right = lineEnd(this.raw, end), bottom = Math.min(blocks[block + 1], lineEnd(page.raw, targetEnd));
+      const left = lineStart(this.raw, start), top = Math.max(blocks[block], pdf.ends[begin - 1] ?? 0, lineStart(page.raw, targetStart));
+      const right = lineEnd(this.raw, end), bottom = Math.min(blocks[block + 1], pdf.starts[stop] ?? pageEnd, lineEnd(page.raw, targetEnd));
       const prefix = this.raw.slice(left, start), suffix = this.raw.slice(end, right).trimEnd();
       const before = page.raw.slice(top, targetStart), after = page.raw.slice(targetEnd, bottom).trimEnd();
       const from = previous?.end ?? sourceBegin, at = previous?.targetEnd ?? 0;
@@ -528,11 +530,15 @@ class PdfConnections {
     const whole = recover && left === this.normalized && (layout || right === target.normalized);
     const path = wordwise ? diffIndex.words(html, pdf) : new diffIndex(html, pdf), parts = path.parts;
     if (!path.align(recover && targetStart ? Infinity : 128, whole || !recover && !bounded, layout)) {
-      if (layout) alignment.sharedRow = line => {
-        const shared = path.mapRange(lowerBound(left.starts, line.start), lowerBound(left.starts, line.end), false, false, true);
-        if (shared) return lineStart(target.raw, right.ends[shared.start]);
-      };
-      if (layout || !recover || parts.length < 2) return null;
+      if (layout) {
+        alignment.path = path;
+        alignment.sharedRow = line => {
+          const shared = path.mapRange(lowerBound(left.starts, line.start), lowerBound(left.starts, line.end), false, false, true);
+          if (shared) return lineStart(target.raw, right.ends[shared.start]);
+        };
+        return null;
+      }
+      if (!recover || parts.length < 2) return null;
       for (const part of parts) {
         if (!part.pdf.trim() || !/[\p{L}\p{N}]/u.test(part.html) || part.changed && !new diffIndex(part.html, part.pdf).align()) continue;
         // A single initial inside unrelated OCR noise is not a shared word.
@@ -746,8 +752,12 @@ class PdfConnections {
         const distance = at <= previous.targetEnd && at - previous.at === start - previous.start ? 0
           : new diffIndex(text.slice(previous.at, targetEnd), source.slice(previous.start, end)).align(page.sourcePages ? 128 : 32)?.distance;
         if (distance === undefined) continue;
-        if (!run || run.targetEnd < previous.at || run.end < previous.start || run.distance + distance > 128)
-          matches.push(run = { block, begin, stop, ...previous, distance: 0 });
+        if (!run || run.targetEnd < previous.at || run.end < previous.start || run.distance + distance > 128) {
+          // Do not extend across the anchor that split an otherwise continuous run.
+          const split = run && run.targetEnd === previous.targetEnd && run.end === previous.end;
+          if (split) run.stop = previous.targetEnd;
+          matches.push(run = { block, begin: split ? previous.at : begin, stop, ...previous, distance: 0 });
+        }
         run.end = end; run.targetEnd = targetEnd; run.distance += distance;
       }
       if (single && text.indexOf(single) === text.lastIndexOf(single)) matches.push({ block, begin, stop, ...hit });

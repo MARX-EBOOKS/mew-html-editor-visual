@@ -14,7 +14,10 @@ const htmlUri = uri('file:///pages/1.html'), pdfUri = uri('file:///book.pdf');
 const handlers = [], selectionListeners = [], disposable = { dispose() {} };
 let text = '<p>Before WRONG after.</p>', version = 1, saves = 0, editCalls = 0, diffCalls = 0;
 const original = text, snapshots = [];
-class Position { constructor(line, character) { this.line = line; this.character = character; } }
+class Position {
+  constructor(line, character) { this.line = line; this.character = character; }
+  isEqual(other) { return this.line === other.line && this.character === other.character; }
+}
 class Range {
   constructor(a, b, c, d) {
     this.start = typeof a === 'number' ? new Position(a, b) : a;
@@ -29,7 +32,10 @@ class Range {
   union(range) { return new Range(0, Math.min(this.start.character, range.start.character),
     0, Math.max(this.end.character, range.end.character)); }
 }
-class Selection extends Range { constructor(a, b) { super(a, b); this.anchor = a; this.active = b; } }
+class Selection extends Range {
+  constructor(a, b) { super(a, b); this.anchor = a; this.active = b; }
+  isEqual(other) { return this.anchor.character === other.anchor.character && this.active.character === other.active.character; }
+}
 const document = { uri: htmlUri, get version() { return version; }, get isDirty() { return text !== original; },
   getText: () => text, positionAt: offset => new Position(0, offset), offsetAt: position => position.character,
   save: async () => { saves++; return true; } };
@@ -109,7 +115,8 @@ try {
     snapshots.push(message); await page.evaluate(message => window.postMessage(message), message); return true;
   } } };
   const sourceBridge = selectionHost.attach(controller, panel);
-  reviewHost.attach(controller, panel, sourceBridge, async () => {});
+  reviewHost.attach(controller, panel, sourceBridge);
+  assert.equal(handlers.length, 1, 'selection and review share one native message listener');
   controller.ready = true;
   await page.exposeFunction('nativePostMessage', async message => {
     if (message.type === 'reviewHover') { selectionHover++; latestHover = message.hover[0].value; }
@@ -132,6 +139,10 @@ try {
 
   await page.evaluate(() => window.PdfReviewProvider.locator.prepareReview({ editor: window.ReaderUI.getSourceEditor() }));
   const popup = page.locator('.replacement-review');
+  const listeners = () => page.evaluate(() =>
+    Array.from(readerMonaco.listeners, ([name, group]) => [name, group.size]));
+  const beforeOpen = await listeners();
+  const menuButton = await page.locator('#replacementFeatures button').elementHandle();
   function changeSelection(anchor, active, kind) {
     const selection = editor.selection = new Selection(new Position(0, anchor), new Position(0, active));
     selectionListeners.forEach(callback => callback({ textEditor: editor, selections: [selection], kind }));
@@ -188,7 +199,12 @@ try {
   assert.equal(text, original, 'native diff leaves source unchanged');
   await page.locator('#tools summary').click();
   await page.getByRole('button', { name: 'PDF 校对', exact: true }).click();
-  const expected = '<p>Before RONG after.</p>';
+  assert.deepEqual(await listeners(), beforeOpen, 'reopening a review adds no editor listeners');
+  assert.ok(await menuButton.evaluate(button => button.isConnected), 'selection updates keep the menu controls');
+  const comparison = await popup.locator('[data-comparison]').textContent();
+  assert.match(comparison, /HTML: Before WRONG after/);
+  assert.match(comparison, /PDF: Before RIGHT after/);
+  const expected = '<p>Before RIGHT after.</p>';
   await popup.locator('[data-save]').click();
   await page.waitForFunction(expected => window.ReaderUI.getSourceEditor().getValue() === expected, expected);
   assert.equal(text, expected);
@@ -205,7 +221,27 @@ try {
   assert.equal(await page.evaluate(() => window.readerMonaco === window.ReaderUI.getSourceEditor()), true);
   assert.deepEqual(errors, []);
   assert.equal(await page.evaluate(() => typeof window.monaco), 'undefined');
+  const sendSelection = (anchor, active) => handlers[0]({ type: 'reviewSelection', uri: htmlUri.toString(), version,
+    selections: [{ selectionStartLineNumber: 1, selectionStartColumn: anchor + 1, positionLineNumber: 1, positionColumn: active + 1 }] });
+  sendSelection(8, 4);
+  await new Promise(resolve => setImmediate(resolve));
+  const reversed = editor.selection;
+  assert.deepEqual([reversed.anchor.character, reversed.active.character], [8, 4]);
+  sendSelection(8, 4);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(editor.selection, reversed, 'an unchanged selection is not reassigned');
+  sendSelection(4, 8);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([editor.selection.anchor.character, editor.selection.active.character], [4, 8]);
   assert.ok(nativeHover, 'the native host receives the PDF difference Hover command');
   await page.screenshot({ path: path.join(root, 'test/artifacts/pdf-review.png') });
+  assert.equal(await page.evaluate(() => {
+    const { viewer } = PdfSelection, alternate = Object.create(viewer);
+    PdfSelection.attachViewer(alternate);
+    PdfSelection.attachViewer(viewer);
+    const before = PdfSelection.interactionId;
+    viewer.container.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    return PdfSelection.interactionId - before;
+  }), 1, 'reattaching the PDF viewer keeps one pointer handler');
   console.log('PASS: native Hover links open real PDF review, with preview/edit/save and stale-version rejection.');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
