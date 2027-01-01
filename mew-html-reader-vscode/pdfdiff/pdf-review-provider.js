@@ -77,7 +77,7 @@ function comparisonRows(item) {
       while (fonts[cursor]?.sourceEnd <= pos) cursor++;
       const font = item.font ? item : fonts[cursor], active = item.font || font && font.sourceStart <= pos;
       const b = part.changed || !font || item.font ? part.end : Math.min(part.end, a + (active ? font.sourceEnd : font.sourceStart) - pos);
-      const y = item.missing ? 0 : part.changed ? part.targetEnd : x + b - a;
+      const y = htmlOnly ? 0 : part.changed ? part.targetEnd : x + b - a;
       const changed = !!(active || part.changed && (item.showRaw !== false || item.missing));
       const range = source && { index: source.index, start: pos, end: pos + b - a };
       if (range && (part.candidateId || active)) range.candidateId = part.candidateId || font.id;
@@ -266,8 +266,8 @@ function layerFonts(view, layer, refresh) {
 function groupEdits(item, documentModel, preview = false) {
   const { group, pdfSource: { index } } = item;
   if (!group) return [];
-  if (preview && !item.fontRanges?.length) return item.options[0].edits;
   if (!preview && group.edits) return group.edits;
+  if (!item.fontRanges?.length && (preview || group.items.length === 1 && group.items[0] === item)) return item.options[0].edits;
   if (item.font && item.htmlFont && group.items.length > 1) return group.edits = index.fontEdits(group.items);
   const edits = preview ? item.options[0].edits : group.items.flatMap(member => item.selection && member.font ? [] : member.options[0].edits);
   const formats = preview ? item.fontRanges : group.formats;
@@ -368,7 +368,7 @@ class PdfLocator {
     // Translate page-local notices only when no group range already supplies the answer.
     const view = index.connections.get(target?.index);
     if (view?.entry) target = { index: view.full, start: view.entry.start + target.start, end: view.entry.start + target.end };
-    const comparison = new diffIndex(html, pdf).selection({ index, start, end }, target, missing ? text : changes, !!missing);
+    const comparison = new diffIndex(html, missing ? '' : pdf).selection({ index, start, end }, target, missing ? text : changes, !!missing);
     first ??= lowerBound(items, start, queueStart);
     const selection = { sourceStart: start, sourceEnd: end, selection: true, changes, textChanged,
       queueRange: [first, last ?? first], showAll, comparison, fontRanges, missing, count,
@@ -383,30 +383,28 @@ class PdfLocator {
     const member = sourceStart => index.reviewItem({ sourceStart, sourceEnd: sourceStart + html.length, changes, comparison });
     if (!changes.length) members.push(selection);
     else if (single) {
-      const offset = start - single.sourceStart;
-      const reuse = offset === 0 && end === single.sourceEnd && changes[0].pdf === changes[0].raw;
-      for (const item of single.group.items) {
-        if (item === single) members.push(selection);
-        else members.push(reuse ? item : member(item.sourceStart + offset));
-      }
+      const offset = start - single.sourceStart, reuse = !offset && end === single.sourceEnd && change.pdf === change.raw;
+      for (const item of single.group.items)
+        members.push(item === single ? selection : reuse ? item : member(item.sourceStart + offset));
     } else {
-      const matchesChanges = (from, to) => {
-        let seen = 0;
-        for (const i of index.differencesIn(from, to)) {
-          const item = index.items[i], expected = changes[seen++];
-          if (item.missing || !expected) return false;
-          const part = clippedChange(item, from, to);
-          if (!part || part.start !== expected.start || part.end !== expected.end || part.raw !== expected.raw) return false;
-        }
-        return seen === changes.length;
-      };
+      // Raw hits and text changes are both in source order. Advance once, including edge insertions.
+      const ordered = index.items;
+      let first = 0;
       for (const at of index.matchPositions(html, { text: index.raw })) {
-        if (at === start) members.push(selection);
-        else if (matchesChanges(at, at + html.length)) members.push(member(at));
+        if (at === start) { members.push(selection); continue; }
+        while (ordered[first]?.sourceEnd < at) first++;
+        const to = at + html.length, hits = index.differencesIn(at, to, first);
+        const matches = changes.every(expected => {
+          const item = ordered[hits.next().value];
+          const part = item && !item.missing && clippedChange(item, at, to);
+          return part && part.start === expected.start && part.end === expected.end && part.raw === expected.raw;
+        });
+        if (matches && hits.next().done) members.push(member(at));
       }
     }
     // Full ranges share their batch. A clipped range applies only to the selection.
-    const formats = [...new Set(fontRanges.map(range => range.group?.items ?? range))].flat();
+    const formats = fontRanges.length < 2 ? font?.group?.items ?? fontRanges
+      : [...new Set(fontRanges.map(range => range.group?.items ?? range))].flat();
     for (const format of formats) if (format.sourceStart !== start || format.sourceEnd !== end) {
       index.candidateEntry(format);
       members.push(format);
@@ -420,9 +418,16 @@ class PdfLocator {
     if (index !== this.editorSourceIndex(documentModel) || item.readOnly || item.missing) return { offset };
     const edits = documentModel.validateEdits(groupEdits(item, documentModel));
     let next = (item.queueRange?.[1] ?? position ?? items.length - 1) + 1;
-    while (next < items.length && (items[next].group === group || group.formats?.includes(items[next])
-      || item.selection && !items[next].font && group.items.some(member => !member.font &&
-        member.sourceStart <= items[next].sourceStart && member.sourceEnd >= items[next].sourceEnd))) next++;
+    // Text members are ordered and precede any extra format marks.
+    let cursor = 0;
+    for (; next < items.length; next++) {
+      const row = items[next];
+      if (row.group === group || row.font && group.formats?.includes(row)) continue;
+      if (!item.selection || row.font) break;
+      while (group.items[cursor]?.sourceEnd < row.sourceEnd) cursor++;
+      const match = group.items[cursor];
+      if (!match || match.font || match.sourceStart > row.sourceStart) break;
+    }
     // If a format starts before the active change, keep it reachable on refresh.
     let resume = Math.min(offset, index.starts[items[next]?.sourceStart] ?? offset);
     const before = resume;

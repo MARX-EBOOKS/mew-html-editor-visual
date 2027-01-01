@@ -527,11 +527,12 @@ if (typeof module === 'object' && module.exports) {
     if (session !== saved || !saved.stale) return;
     if (editor.getModel() !== model || provider.available?.(editor) === false) return;
     const { snapshot } = documentModel, request = ++generation;
-    const context = { ...previous, ...snapshot, snapshot, request: { side: previous.request?.side } };
+    const context = { ...previous, ...snapshot, snapshot, request: { side: previous.request?.side, interactionId: previous.request?.interactionId } };
     return saved.refreshTask = Promise.resolve().then(() => candidates(provider, context)).then(result => {
       if (session !== saved || request !== generation || !currentContext({ provider, context })) return;
       Object.assign(saved, reviewQueue(result, { provider, context, resumeOffset: saved.resumeOffset }), { context, stale: false });
-      render(true);
+      if (saved.action === 'apply') navigate(saved.position);
+      else render(true);
     }).catch(error => {
       if (session === saved && request === generation) message(error.message);
     }).finally(() => {
@@ -707,10 +708,7 @@ if (typeof module === 'object' && module.exports) {
       if (editor.getModel() !== model) throw new Error(t`文件已切换，未保存替换。`);
       const source = model.getValue();
       if (await owner.save({ followPdf: false, model }) === false) throw new Error(t`保存失败，修改仍未保存，请重试。`);
-      if (session === saved && model.getValue() === source) {
-        if (valid()) render();
-        else message(t`已保存。差异更新中…`);
-      }
+      if (session === saved && model.getValue() === source && !valid()) message(t`已保存。差异更新中…`);
     } catch (error) {
       if (session !== saved) return;
       if (saved.action === 'apply') {
@@ -723,15 +721,16 @@ if (typeof module === 'object' && module.exports) {
       message(error.message);
     } finally { saved.action = null; controls(); }
   }
-  function navigate(direction) {
+  function navigate(position) {
+    session.selection = undefined;
+    session.position = position;
+    render();
+  }
+  function step(direction) {
     if (!valid() || session.action === 'apply') return;
     const [first, last] = session.selection?.queueRange ?? [session.position, session.position];
     const next = (direction < 0 ? first : last) + direction;
-    if (next >= 0 && next < session.items.length) {
-      session.selection = undefined;
-      session.position = next;
-      render();
-    }
+    if (next >= 0 && next < session.items.length) navigate(next);
   }
   function queuePlace() {
     if (!panel.hidden && placementFrame === null) placementFrame = requestAnimationFrame(() => {
@@ -799,8 +798,8 @@ if (typeof module === 'object' && module.exports) {
   };
   get('close').onclick = () => close();
   get('preview-diff').onclick = () => void preview();
-  get('prev').onclick = () => navigate(-1);
-  get('next').onclick = () => navigate(1);
+  get('prev').onclick = () => step(-1);
+  get('next').onclick = () => step(1);
   get('save').onclick = () => apply();
   panel.addEventListener('keydown', event => event.stopPropagation());
   let returningToWindow = false;

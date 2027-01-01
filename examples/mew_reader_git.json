@@ -1,0 +1,19 @@
+{
+  "title": "马克思恩格斯全集",
+  "volumes": [
+    {
+      "id": "4",
+      "title": "第四卷",
+      "htmlRoot": "4",
+      "pagePattern": "^ME04-(?<page>\\d+)\\.html?$",
+      "pdf": "mew_band04.pdf"
+    },
+    {
+      "id": "5",
+      "title": "第五卷",
+      "htmlRoot": "5",
+      "pagePattern": "^ME05-(?<page>\\d+)\\.html?$",
+      "pdf": "https://example.org/scans/mew_band05.pdf"
+    }
+  ]
+}

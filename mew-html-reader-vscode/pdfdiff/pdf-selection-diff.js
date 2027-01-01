@@ -69,16 +69,7 @@ class diffIndex {
   selection(source, target, items, missing = false) {
     const { html, pdf } = this;
     this.source = source; this.target = target; this.missing = missing;
-    if (missing) {
-      for (const item of items) {
-        this.cut(Math.max(0, item.sourceStart - source.start), 0, false);
-        this.cut(Math.min(html.length, item.sourceEnd - source.start), 0, !item.missing);
-        if (this.parts.length) this.parts.at(-1).candidateId = item.id;
-      }
-      this.cut(html.length, 0, false);
-      return this;
-    }
-    const pair = source.index.pairs.find(p => p.start <= source.start && p.end >= source.end
+    const pair = !missing && source.index.pairs.find(p => p.start <= source.start && p.end >= source.end
       && (!target || p.target === target.index));
     if (pair) {
       const a = source.start - pair.start, b = source.end - pair.start;
@@ -91,14 +82,21 @@ class diffIndex {
         }
       }
     }
-    if (!this.parts.length) for (const { start, end, raw } of items) {
+    if (!this.parts.length) for (const item of items) {
+      if (missing) {
+        this.cut(Math.max(0, item.sourceStart - source.start), 0, false);
+        const part = this.cut(Math.min(html.length, item.sourceEnd - source.start), 0, !item.missing);
+        if (part) part.candidateId = item.id;
+        continue;
+      }
+      const { start, end, raw } = item;
       const last = this.parts.at(-1);
       const at = start + (last ? last.targetEnd - last.end : 0);
       if (at + raw.length > pdf.length) break;
       this.cut(start, at);
       this.cut(end, at + raw.length);
     }
-    this.cut(html.length, pdf.length);
+    this.cut(html.length, pdf.length, missing ? false : undefined);
     return this;
   }
   static inconsistent({ changed, html, pdf }) {
@@ -123,9 +121,8 @@ class diffIndex {
       const noise = pdf.trim() && !word.test(pdf) && /\p{L}\s+\p{L}/u.test(html);
       if (!end || noise || edge && !pdf.trim() && word.test(html) && !inside(part.start) && !inside(part.end)) {
         const at = this.targetStart + (noise ? targetStart : Math.min(targetStart, end));
-        const omission = new diffIndex(html, '', this.start + part.start, at).markMissing(!!targetStart && targetEnd >= end);
-        if (noise) omission.anchor = { start: at, end: at + pdf.length };
-        part = { ...part, omission };
+        part.anchor = noise ? { start: at, end: at + pdf.length }
+          : { start: at, end: at, endBias: !!targetStart && targetEnd >= end };
       }
       value.push(part);
     }
@@ -152,7 +149,9 @@ class diffIndex {
         return;
       }
     }
-    this.parts.push({ start, end, targetStart, targetEnd, html, pdf, changed: changed ?? html !== pdf });
+    const part = { start, end, targetStart, targetEnd, html, pdf, changed: changed ?? html !== pdf };
+    this.parts.push(part);
+    return part;
   }
   // Convert this path to the original UTF-16 coordinates before publishing it.
   project(html, pdf, start, targetStart, left, right) {
@@ -183,11 +182,6 @@ class diffIndex {
       boundary(end, targetEnd, end === l ? h : left.ends[end - 1] - start, targetEnd === r ? p : right.ends[targetEnd - 1] - targetStart);
     }
     this.cut(html.length, pdf.length);
-    return this;
-  }
-  markMissing(endBias) {
-    this.missing = true; this.#changes = [];
-    this.anchor = endBias == null ? null : { start: this.targetStart, end: this.targetStart, endBias };
     return this;
   }
   refine() {
@@ -313,7 +307,7 @@ function localTextDiff(left, right, details = false, limit = Infinity, substitut
     // Keep only diagonals that can still reach the goal, with one sentinel on each side.
     const first = Math.max(-score, -m, n - m - remaining), last = Math.min(score, n, n - m + remaining);
     const begin = first + (substitutions ? 0 : (first + score) & 1);
-    row.fill(-1, origin + first - 1, origin + last + 2);
+    row[origin + first - 1] = row[origin + last + 1] = -1;
     const trace = details ? new Int32Array(Math.ceil((last - begin + 1) / step)) : null;
     if (trace) waves.push({ begin, trace });
     for (let k = begin; k <= last; k += step) {
@@ -323,9 +317,16 @@ function localTextDiff(left, right, details = false, limit = Infinity, substitut
       if (insert >= 0 && insert >= x && insert <= end) { x = insert; move = 2; }
       if (substitutions && replace >= 0 && replace >= x && replace < end
         && !mixedWhitespace(a[replace], b[replace - k])) { x = replace + 1; move = 0; }
-      if (x < 0) continue;
-      // Store the edit endpoint and move together. Equal runs need no traceback storage.
-      if (trace) trace[(k - begin) / step] = x * 3 + move;
+      if (x < 0) { row[at] = -1; continue; }
+      if (trace) {
+        // Before reuse, row holds this diagonal two edits ago. Record a swap only
+        // if it reaches the same endpoint, including any repeated letters (err → rer).
+        const i = row[at], j = i - k, tail = x - i - 2;
+        const swap = substitutions && move && i >= 0 && tail >= 0 && a[i] === b[j + 1] && a[i + 1] === b[j]
+          && significantText(move === 1 ? a[x - 1] : b[x - k - 1])
+          && commonRun(a, b, i + 2, j + 2, 1, tail) === tail;
+        trace[(k - begin) / step] = swap ? (i + 2) * 4 + 3 : x * 4 + move;
+      }
       while (x < end && a[x] === b[x - k]) x++;
       row[at] = x;
     }
@@ -338,24 +339,20 @@ function localTextDiff(left, right, details = false, limit = Infinity, substitut
   const { end: from = 0, targetEnd: at = 0 } = diff.parts.at(-1) ?? {};
   if (start) diff.appendPart(joined(originalA.slice(0, start)));
   diff.distance += distance;
-  // Prefer adjacent swaps to an equally cheap insertion and deletion.
-  let swaps = 0;
-  if (!unmatched && substitutions && n === m) for (let i = 0; i < n; i++) {
-    if (a[i] === b[i]) continue;
-    if (a[i] === b[i - 1] && a[i - 1] === b[i] || a[i] === b[i + 1] && a[i + 1] === b[i]) swaps++;
-    else { swaps = -1; break; }
-  }
   if (unmatched) diff.appendPart(joined(a), joined(b), true);
-  else if (swaps === distance) {
-    for (let i = 0; i < n; i++) diff.appendPart(a[i], b[i], a[i] !== b[i]);
-  } else {
+  else {
     const reversed = [];
     let x = n, k = n - m;
     for (let score = distance; score > 0; score--) {
       const { begin, trace } = waves[score - 1], edit = trace[(k - begin) / step];
-      const move = edit % 3, fromX = Math.floor(edit / 3), fromY = fromX - k;
-      const previousX = fromX - (move !== 2), previousY = fromY - (move !== 1);
+      const move = edit % 4, fromX = Math.floor(edit / 4), fromY = fromX - k;
       if (x > fromX) reversed.push({ html: joined(a.slice(fromX, x)), changed: false });
+      if (move === 3) {
+        reversed.push({ html: a[fromX - 2] + a[fromX - 1], pdf: b[fromY - 2] + b[fromY - 1], changed: true });
+        x = fromX - 2; score--;
+        continue;
+      }
+      const previousX = fromX - (move !== 2), previousY = fromY - (move !== 1);
       reversed.push({ html: move === 2 ? '' : a[previousX], pdf: move === 1 ? '' : b[previousY], changed: true });
       x = previousX; k = previousX - previousY;
     }

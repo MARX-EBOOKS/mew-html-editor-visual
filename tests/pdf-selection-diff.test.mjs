@@ -4,6 +4,37 @@ import test from 'node:test';
 import { DocumentModel as FixtureDocument, engine, connectionParts, reviewCandidates, reviewProvider, sourceDecorations } from './support/pdf-harness.mjs';
 const pdfApi = engine();
 
+test('ME39-330 keeps both swaps whole and the OCR suffix separate', () => {
+  const html = 'Ich habe an B[ebe]l geschrieben und ihm\nOb B[ebe]l in der Versammlung';
+  const pdf = html.replaceAll(']l', 'l]').replace('geschrieben', 'geschrieben1-1381');
+  const missing = '\nEchter fehlender Absatz.';
+  const locator = new pdfApi.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const source = new pdfApi.PdfConnections(locator, html + missing);
+  const target = new pdfApi.PdfConnections(locator, { raw: pdf, parts: [], sourcePages: [1] });
+  const { items } = source.getDifferences([target], { text: true, fonts: [] });
+  assert.deepEqual(Array.from(items, i => [i.comparison.html, i.comparison.pdf, !!i.missing]),
+    [[']l', 'l]', false], ['', '1-1381', false], [']l', 'l]', false], [missing, '', true]]);
+  assert.equal(items[3].options[0].edits.length, 0);
+  const edits = items[0].group.items.flatMap(i => i.options[0].edits);
+  assert.equal(pdfApi.applyTextEdits(source.source, edits), html.replaceAll(']l', 'l]') + missing);
+  for (const start of [html.indexOf(']l'), html.lastIndexOf(']l')]) {
+    const hit = source.range(target, start, start + 2), back = source.range(target, hit.start, hit.end, true);
+    assert.equal(pdf.slice(hit.start, hit.end), 'l]');
+    assert.deepEqual([back.start, back.end], [start, start + 2]);
+  }
+});
+
+test('only a local transposition can consume the matching character between edits', () => {
+  const changes = (html, pdf) => Array.from(pdfApi.textDiff(html, pdf, true).reviewRanges, p => [p.html, p.pdf]);
+  assert.deepEqual(changes('konterre k', 'kontrere k!'), [['er', 're'], ['', '!']]);
+  assert.deepEqual(changes('ab ab xyz', 'ba ba xyz!'), [['ab', 'ba'], ['ab', 'ba'], ['', '!']]);
+  assert.deepEqual(changes('abc𠀀z', 'ab𠀀cz??'), [['c𠀀', '𠀀c'], ['', '??']]);
+  assert.deepEqual(changes('abc', 'xby'), [['a', 'x'], ['c', 'y']]);
+  assert.deepEqual(changes('abc', 'bca'), [['a', ''], ['', 'a']]);
+  assert.deepEqual(changes('a bc d', 'ab c d!'), [['', '!']]);
+  assert.deepEqual(changes('a bc d', ' abc d!'), [['', '!']]);
+});
+
 test('layout anchors cross one OCR substitution between matching letters only', () => {
   const extend = (pdf, html, at, step) => Array.from(pdfApi.extendPageRange(pdf, html, at, at, step, null));
   assert.deepEqual(extend('neae', 'neue', 4, -1), [0, 0]);

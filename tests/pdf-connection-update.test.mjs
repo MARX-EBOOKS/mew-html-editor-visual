@@ -114,7 +114,10 @@ test('a real missing tail stays read-only even with a shared trailing newline', 
   target.sourcePages = [1];
   const shared = source.getDifferences([target]), [missing] = shared.missing;
   assert.equal(missing.comparison.html.trim(), 'ending');
-  assert.equal(missing.comparison, source.pairs[0].reviewRanges[0].omission);
+  assert.equal(missing.comparison, source.pairs[0].reviewRanges[0]);
+  assert.ok(source.pairs[0].parts.includes(missing.comparison));
+  assert.equal(missing.comparison.targetStart, missing.comparison.targetEnd);
+  assert.equal(missing.pdfSource.difference, missing.comparison);
   assert.deepEqual({ ...missing.comparison.anchor }, { start: 4, end: 4, endBias: true });
   const { items } = source.reviewCandidates(shared);
   assert.equal(items[0].options[0].edits.length, 0);

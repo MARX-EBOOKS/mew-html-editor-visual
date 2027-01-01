@@ -1,0 +1,23 @@
+# 首次部署或更换编辑器端口：node gitea-server.js --docker --install
+# Gitea：docker compose up -d    编辑器：node gitea-server.js --docker
+name: mew-gitea
+services:
+  gitea:
+    image: docker.gitea.com/gitea:${GITEA_VERSION:-29.0.0}
+    environment:
+      GITEA_CUSTOM: /data/gitea
+      GITEA__server__ROOT_URL: http://localhost:${MEW_GITEA_PORT:-49100}/
+      GITEA__server__LOCAL_ROOT_URL: http://127.0.0.1:3000/
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__database__PATH: /data/gitea/gitea.db
+    ports:
+      - "127.0.0.1:${MEW_GITEA_PORT:-49100}:3000"
+    volumes:
+      - data:/data
+      - ./tmp/gitea-templates:/data/gitea/templates/custom
+    restart: unless-stopped
+
+volumes:
+  data:

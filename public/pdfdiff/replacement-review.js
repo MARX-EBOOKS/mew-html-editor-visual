@@ -498,7 +498,7 @@
     const { provider, context } = saved, { editor, model, documentModel } = context;
     if (session !== saved || !saved.stale || editor.inComposition || editor.getModel() !== model || provider.available?.(editor) === false) return;
     const { snapshot } = documentModel, version = ++generation;
-    const next = { ...context, ...snapshot, snapshot, request: { side: context.request?.side } };
+    const next = { ...context, ...snapshot, snapshot, request: { side: context.request?.side, interactionId: context.request?.interactionId } };
     return saved.refreshTask = loadCandidates(saved, next, !focus).finally(() => {
       saved.refreshTask = null;
       if (session === saved && version !== generation) resumeEdit();
@@ -520,7 +520,8 @@
       if (!resume) queue.position = queue.selection?.queueRange[0] ?? queue.positions.get(focusId ?? request?.candidateId)
         ?? Math.max(0, Math.min(fallback, queue.items.length - 1));
       Object.assign(saved, queue, { context, stale: false });
-      render(preserve, !!request?.mirror);
+      if (resume && !preserve) navigate(queue.position);
+      else render(preserve, !!request?.mirror);
     } catch (error) {
       if (version !== generation) return;
       if (!resume && provider.isCurrent?.(context) === false) stale();
@@ -676,6 +677,11 @@
       view.setModel({ original: api.editor.createModel(before, language), modified: api.editor.createModel(after, language) });
     } catch (error) { if (request === generation) { clearPreview(); message(error.message); } }
   }
+  function navigate(position) {
+    session.selection = undefined;
+    session.position = position;
+    render();
+  }
   async function apply(all, save = false) {
     const saved = session, { provider, context, position, selection } = saved, { editor, model, documentModel } = context;
     const owner = save && workspace();
@@ -796,9 +802,7 @@
     if (target === ui.save || target === ui.all || target === ui.advance) return apply(target === ui.all, target === ui.save);
     if (target === ui.prev || target === ui.next) {
       const next = target === ui.next;
-      session.position = (session.selection?.queueRange[next ? 1 : 0] ?? session.position) + (next ? 1 : -1);
-      session.selection = undefined;
-      return render();
+      return navigate((session.selection?.queueRange[next ? 1 : 0] ?? session.position) + (next ? 1 : -1));
     }
     if (target !== ui.apply) return;
     try { localStorage.setItem(previewKey, String(ui.apply.getAttribute('aria-pressed') !== 'true')); } catch { return; }

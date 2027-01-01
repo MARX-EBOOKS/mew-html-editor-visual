@@ -102,6 +102,8 @@ test('ME08-385 isolated OCR symbols cannot replace whole phrases in the damaged 
     assert.ok(item.missing && item.comparison.html.startsWith(phrase));
     const anchor = source.missingRange(target, start, item.sourceEnd);
     assert.equal(target.raw.slice(anchor.start, anchor.end), noise);
+    const original = source.pairs.flatMap(pair => pair.parts).find(part => part.anchor === anchor);
+    assert.deepEqual([original.pdf, item.comparison.pdf], [noise, '']);
     const back = source.locateSource([{ index: target, ...anchor }]);
     assert.equal(back.missing, item.comparison);
     assert.deepEqual([back.hit.start, back.hit.end], [start, item.sourceEnd]);

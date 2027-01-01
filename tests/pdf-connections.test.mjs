@@ -2,6 +2,21 @@ import { DocumentModel as FixtureDocument } from './support/pdf-harness.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { engine } from './support/pdf-harness.mjs';
+import { replay } from './support/pdf-cases.mjs';
+
+test('ME08-432 a shared passage anchor has one path and keeps the raw space on a crossing selection', () => {
+  const { source, target, locator } = replay('ME08-432');
+  const start = 2180, end = 2196;
+  assert.equal(source.pairs.filter(pair => pair.start <= start && pair.end > start).length, 1);
+  const hit = source.range(target, start, end);
+  assert.deepEqual([hit.start, hit.end], [2215, 2232]);
+  const back = source.range(target, hit.start, hit.end, true);
+  assert.deepEqual([back.start, back.end], [start, end]);
+  const { selection } = locator.selectionReview({ source: { index: source, start, end },
+    target: { index: target, start: hit.start, end: hit.end }, html: 'n gemachten Mitt', pdf: 'n gemachten M itt' });
+  assert.equal(selection.readOnly, true);
+  assert.deepEqual(Array.from(selection.comparison.parts.filter(p => p.changed), p => [p.html, p.pdf]), [['', ' ']]);
+});
 
 // Decision 81: no separate live mappings may invalidate a published result.
 test('a published mapping cannot acquire a second selection-only connection', () => {

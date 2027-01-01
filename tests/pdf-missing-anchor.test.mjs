@@ -55,12 +55,13 @@ test('missing anchors reuse the missing ranges from final candidates', () => {
   assert.ok(missing);
   assert.equal(items.missing[0], missing);
   assert.equal(items.missing.index, target);
-  assert.ok(missing.comparison instanceof api.diffIndex);
-  assert.equal(missing.comparison.missing, true);
-  assert.equal(missing.comparison.reviewRanges.length, 0);
-  assert.equal(new api.diffIndex(' missing ', '').missing, false);
-  assert.equal(missing.comparison.html, ' missing ');
-  assert.equal(missing.comparison.pdf, '');
+  assert.ok(!(missing.comparison instanceof api.diffIndex));
+  assert.equal(missing.pdfSource.difference, missing.comparison);
+  assert.deepEqual({ ...missing.comparison, anchor: { ...missing.comparison.anchor } }, {
+    start: 4, end: 13, targetStart: 4, targetEnd: 4, html: ' missing ', pdf: '', changed: true,
+    anchor: { start: 5, end: 10 }
+  });
+  assert.equal(source.candidateEdits(missing).length, 0);
   assert.ok(!Object.keys(items).includes('missing'));
   source.prepared = { full: target, pages: [target], pairs: connections, differences: { index: source, items } };
   source.candidates = () => { throw new Error('missing anchor rebuilt the candidate queue'); };

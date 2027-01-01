@@ -4,6 +4,26 @@ import { engine } from './support/pdf-harness.mjs';
 
 const api = engine();
 
+test('ME39-465 keeps a shared line opening before a damaged title in both directions', () => {
+  const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
+  const head = 'Nehmen Sie meine aufrichtigen Grüße entgegen.\nIhr\nF. Engels\n';
+  const tail = 'Aus dem Bulgarischen.\n1 Siehe vorl. Band, S.453\n';
+  const source = new api.PdfConnections(locator, head + 'Nach: „Социалистъ“ Nr. 54 und 55\nvom 19. April 1895.\n' + tail);
+  const raw = head + 'Nach: „ConHauHCTT." Nr. 54 und 55\nvom 19. A p n ! \' 8 9 5 -\n' + tail + '30 Marx/Engels, Werke, Bd. 39\n';
+  const target = new api.PdfConnections(locator, { raw, sourcePages: [499], pages: [{ number: 499, start: 0,
+    end: raw.length - 1, breaks: [head.length, raw.indexOf(tail), raw.indexOf('1 Siehe')], parts: [] }] });
+  const { items } = source.getDifferences([target]);
+  const start = head.length, end = start + 'Nach: „'.length;
+  for (const reverse of [false, true]) {
+    const hit = source.range(target, start, end, reverse);
+    assert.deepEqual([hit.start, hit.end, hit.approximate], [start, end, false]);
+  }
+  assert.equal(source.missingRange(target, start, end), null);
+  const title = items.find(i => i.sourceStart === end);
+  assert.deepEqual(Array.from(source.candidateEdits(title), e => [e.expected, e.text]), [['Социалистъ', 'ConHauHCTT.']]);
+  assert.ok(items.some(i => i.missing && i.comparison.html.trim() === 'ril 1895.'));
+});
+
 test('ME36-429 aligns the numbered title across the layout break and skips the repeated running head', () => {
   const locator = new api.PdfLocator({}, { document: { createElement: () => ({}) } });
   const header = '226 • Engels an Edward R.Pease • 27. Januar 1886 429\n';

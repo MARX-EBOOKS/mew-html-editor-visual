@@ -75,6 +75,64 @@ test('a tagged single diff ignores one outer punctuation mark and preserves it o
     `<p>${markup(text).replace('W', i < 3 ? 'V' : 'W')}</p>`).join(''));
 });
 
+test('an emphasis boundary inside the word does not split the text group', async () => {
+  let i = 0;
+  const fixture = selectionFixture(Array.from({ length: 3 }, () => ({ text: 'one word', pdf: 'one ward' })), {
+    markup: () => ['one word', 'one wo<i>r</i>d', 'one <strong>wo</strong>rd'][i++]
+  });
+  const { item, state } = fixture.select('o', 'a', 1, 4);
+  assert.equal(item.group.items.length, 3);
+  await fixture.provider.apply(state).apply();
+  assert.equal(fixture.source, '<p>one ward</p><p>one wa<i>r</i>d</p><p>one <strong>wa</strong>rd</p>');
+  assert.equal(fixture.undoStops, 2);
+});
+
+test('cross-tag replacement distributes characters, not escaped bytes, in preview and on apply', async () => {
+  const fixture = selectionFixture([{ text: 'abcde', pdf: 'aXYZe' }], { markup: () => 'ab<i id="keep">c</i>de' });
+  const { item, state } = fixture.select('bcd', 'XYZ');
+  const { provider, documentModel, index } = fixture;
+  const content = provider.content(state, item);
+  assert.equal(content.edits, item.options[0].edits);
+  assert.equal(content.previewEdits, content.edits);
+  assert.equal(documentModel.applyEdits(content.edits).source, '<p>aX<i id="keep">Y</i>Ze</p>');
+  assert.equal(documentModel.applyEdits(index.textEdits(1, 4, '&𠀀<>')).source,
+    '<p>a&amp;<i id="keep">𠀀</i>&lt;&gt;e</p>');
+  await provider.apply(state).apply();
+  assert.equal(fixture.source, '<p>aX<i id="keep">Y</i>Ze</p>');
+  assert.equal(fixture.undoStops, 2);
+});
+
+test('a new format boundary inside a replacement keeps the corresponding escaped character', () => {
+  const { index, documentModel } = selectionFixture([{ text: 'abcde', pdf: 'aXYZe' }]);
+  const edits = index.mergeFontEdits(index.textEdits(1, 4, 'X&Z'), index.fontEdits(2, 3, { italic: true }), documentModel);
+  assert.equal(documentModel.applyEdits(edits).source, '<p>aX<i>&amp;</i>Ze</p>');
+});
+
+test('adding italic groups plain and already-bold words without changing bold', async () => {
+  const fixture = selectionFixture([{ text: 'word word', pdf: 'word word' }], { markup: () => 'word <b>word</b>' });
+  fixture.target.parts = [{ start: 0, end: 4, font: { italic: true, bold: false } },
+    { start: 5, end: 9, font: { italic: true, bold: true } }];
+  const { items } = fixture.locator.completeReview();
+  assert.equal(items[0].group, items[1].group);
+  await fixture.provider.apply({ context: fixture.context, item: items[1], items, position: 1 }).apply();
+  assert.equal(fixture.source, '<p><i>word</i> <b><i>word</i></b></p>');
+});
+
+test('advancing over consecutive batches visits each text member a bounded number of times', () => {
+  const fixture = selectionFixture(Array.from({ length: 40 }, () => ({ text: 'W aa Z', pdf: 'V aa Y' })));
+  const { item, state } = fixture.select('W aa Z', 'V aa Y');
+  assert.equal(item.group.items.length, 40);
+  const edits = fixture.provider.content(state, item).edits;
+  assert.equal(edits.length, 80);
+  let reads = 0;
+  for (const member of item.group.items) {
+    const { sourceStart } = member;
+    Object.defineProperty(member, 'sourceStart', { get() { reads++; return sourceStart; } });
+  }
+  assert.equal(fixture.provider.apply(state).position, state.items.length);
+  assert.ok(reads <= state.items.length * 2, 'navigation rescanned earlier matches');
+});
+
 test('a selection cutting into one cached diff only replaces the selected characters', async () => {
   const fixture = selectionFixture([{ text: 'aaabcd', pdf: 'aaWXYZ' }, { text: 'aaabcd', pdf: 'aaWXYZ' }, { text: 'abcdtail', pdf: 'WXYZtail' },
     { text: 'abcdcorrect', pdf: 'abcdcorrect' }, { text: 'abcddifferent', pdf: 'QRSTdifferent' }]);
