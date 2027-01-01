@@ -19,6 +19,7 @@
       <button id="saveAsBtn" title="Save the current content beside the active file (Ctrl+Shift+S)">另存为…</button>
       <button id="saveAllBtn" title="Save all open files (Ctrl+K S)">Save all</button>
       <button id="submitChangeBtn" hidden title="Create a pull/merge request from staged changes">提交 PR/MR</button>
+      <button id="importIssueBtn">导入 Issue…</button>
       <button id="gitConfigBtn" hidden title="Change Git provider or repository">切换仓库</button>
         <button id="undoBtn" title="Undo last edit">Undo</button>
         <button id="redoBtn" title="Redo last undone edit">Redo</button>
@@ -101,9 +102,39 @@
       </div>
     </form>
   </dialog>
+  <dialog class="issueDialog" id="issueSubmit" aria-labelledby="issueSubmitHeading">
+    <h2 id="issueSubmitHeading">提交校改</h2>
+    <p>草稿仅保存在此浏览器。勾选要公开的文件，前往仓库确认发布。</p>
+    <div id="issueFiles"></div>
+    <input id="issueTitle" aria-label="Issue 标题" maxlength="200">
+    <textarea id="issueNote" rows="2" placeholder="校改说明（可留空）"></textarea>
+    <textarea id="issuePreview" readonly spellcheck="false" aria-label="Issue 正文"></textarea>
+    <p id="issueHint"></p>
+    <div id="issueSubmitError" role="status"></div>
+    <form method="dialog" class="dialogActions">
+      <button>关闭</button>
+      <button type="button" id="issueDiscard">放弃所选草稿</button>
+      <button type="button" id="issueCopy">复制正文</button>
+      <button type="button" id="issueDownload">下载补丁</button>
+      <a id="issueOpen" target="_blank" rel="noopener noreferrer">打开投稿页面 ↗</a>
+    </form>
+  </dialog>
+  <dialog class="issueDialog" id="issueImport" aria-labelledby="issueImportHeading">
+    <h2 id="issueImportHeading">导入 Issue</h2>
+    <textarea id="issueInput" rows="4" spellcheck="false" placeholder="粘贴公开 Issue 链接、正文或补丁"></textarea>
+    <input type="file" id="issueFile" accept=".patch,.diff,.txt,.md">
+    <p>请核对文件路径和源码。仅修改编辑器内容，确认后手动保存。</p>
+    <div id="issueList"></div>
+    <div id="issueImportError" class="dialogError" role="alert"></div>
+    <form method="dialog" class="dialogActions">
+      <button>取消</button>
+      <button type="button" id="issueReview">预览差异</button>
+      <button type="button" id="issueApply" disabled>应用所选修改</button>
+    </form>
+  </dialog>
   <script src="i18n.js"></script>
   <script src="git-platform.js"></script>
-  <script src="/monaco/min/vs/loader.js"></script>
+  <script src="../monaco/min/vs/loader.js"></script>
   <script src="editor-core.js"></script>
   <script src="tag-panel.js"></script>
   <script src="pdfdiff/pdf-review-provider.js"></script>

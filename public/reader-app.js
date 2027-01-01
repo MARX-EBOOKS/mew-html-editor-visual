@@ -14,6 +14,8 @@
   if (!ui) throw new Error(t`ReaderUI 未载入`);
   const { byId, notify } = ui;
   const initialParams = new URLSearchParams(location.search);
+  const issueReader = window.MewIssueReader;
+  const git = window.MEWBackend;
   const LAST_VOLUME_KEY = "readerLastVolume";
   const LAST_PAGE_KEY = "readerLastPage";
   const requestedSession = /^[\w-]{1,128}$/.test(initialParams.get("sync") || "") ? initialParams.get("sync") : "";
@@ -25,7 +27,7 @@
     pdfPage: null,
     document: new DocumentModel({ editable: false }),
     mode: "source",
-    workspaceMode: document.body.classList.contains("reader-only") || initialParams.get("view") === "reader" ? "reader" : "combined",
+    workspaceMode: !issueReader && (document.body.classList.contains("reader-only") || initialParams.get("view") === "reader") ? "reader" : "combined",
     syncSession: requestedSession,
     navigationRevision: 0,
     pendingPdfNavigation: null
@@ -109,7 +111,7 @@
   }
 
   async function initMonaco() {
-    monaco = await core.loadMonaco();
+    monaco = await core.loadMonaco(issueReader ? "./monaco/min/vs" : undefined);
     source = new MonacoController(monaco, byId("monacoEditor"), {
       scale: ui.editorScale(), dark: ui.isDark(), readOnly: true
     });
@@ -223,7 +225,8 @@
   const redo = () => restoreHistory("redo", t`重做`);
 
   function injectEditorDocument(text) {
-    const base = `<base href="/api/reader/resource/${encodeURIComponent(state.volume)}/">`;
+    const href = issueReader ? git.rawUrl(state.document.path) : `/api/reader/resource/${encodeURIComponent(state.volume)}/`;
+    const base = `<base href="${href}">`;
     const style = '<style data-reader-editor>html{background:var(--reader-bg,#fff)}body{max-width:760px;margin:0 auto;padding:40px 48px 80px;background:var(--reader-bg,#fff);color:var(--reader-ink,#251f1b);caret-color:currentColor;font:18px/1.75 Georgia,"Noto Serif SC","SimSun",serif;outline:none}img{max-width:100%;height:auto}a{color:var(--reader-link,#8f2923)}.reader-ctrl-link a[href]{text-decoration:underline;cursor:pointer}body:focus{box-shadow:inset 0 0 0 2px #9d2b2430}</style>';
     if (/<head\b[^>]*>/i.test(text)) return text.replace(/<head\b[^>]*>/i, (head) => `${head}${base}${style}`);
     if (/<html\b[^>]*>/i.test(text)) return text.replace(/<html\b[^>]*>/i, (html) => `${html}<head>${base}${style}</head>`);
@@ -277,18 +280,18 @@
             document.model.setValue(document.content);
           return { page, document, editorPath: editorPathCache.get(key) };
         }
-        const data = await api(url);
-        document = new DocumentModel({
-          ...data, api: monaco, uri: monaco.Uri.from({ scheme: "mew-reader", path: `/${volume.id}/${page}.html` }),
+        const path = issueReader && volume.files[page];
+        document = await DocumentModel.load({
+          api: monaco, uri: monaco.Uri.from({ scheme: "mew-reader", path: `/${volume.id}/${page}.html` }),
           onChange: current => { if (state.document === current) { markDirty(); updateHistoryButtons(); } },
-          read: () => api(url),
-          write: snapshot => api(url, {
+          read: () => issueReader ? git.readFile(path) : api(url),
+          write: snapshot => issueReader ? git.stageFile({ path, ...snapshot }) : api(url, {
             method: "PUT", headers: { "content-type": "application/json" },
             body: JSON.stringify(snapshot)
           })
         });
         documents.set(key, document);
-        return { page, document, editorPath: data.path || null };
+        return { page, document, editorPath: document.path || null };
       } catch (error) {
         // Missing local/remote files fall back to the previous available page.
         if (!/(ENOENT|no such file|远程页面读取失败)/i.test(error?.message || "")) throw error;
@@ -393,7 +396,7 @@
     try {
       await document.saveUntilClean();
       if (document === state.document) markDirty();
-      notify(t`已保存`);
+      notify(issueReader ? t`已保存到本地` : t`已保存`);
       const pending = followPdf && document === state.document && !document.dirty
         ? state.pendingPdfNavigation : null;
       if (pending) {
@@ -716,7 +719,7 @@
   }
 
   async function init() {
-    const settingsReady = api("/api/reader/settings").catch(() => ({}));
+    const settingsReady = issueReader ? Promise.resolve(issueReader.settings()) : api("/api/reader/settings").catch(() => ({}));
     ui.init({
       theme: dark => { if (monaco) core.setMonacoTheme(monaco, dark); },
       editorScale: value => source?.setScale(value),
@@ -779,9 +782,9 @@
       }
     }, settingsReady);
     try {
-      const [config, settings] = await Promise.all([api("/api/reader/config"), settingsReady]);
+      const [config, settings] = await Promise.all([issueReader || api("/api/reader/config"), settingsReady]);
       state.config = config;
-      if (!initialParams.has("view")) state.workspaceMode = settings.splitView === true ? "reader" : "combined";
+      if (!issueReader && !initialParams.has("view")) state.workspaceMode = settings.splitView === true ? "reader" : "combined";
       if (state.workspaceMode !== "reader") await initMonaco();
       const requestedMode = initialParams.get("mode");
       if (requestedMode === "source" || requestedMode === "visual") state.mode = requestedMode;
@@ -837,6 +840,16 @@
     await navigate(state.volume, requested, false, origin);
   }
 
+  if (issueReader) {
+    byId("submitChangeBtn").onclick = async () => {
+      if (!state.document.path || !(await save({ followPdf: false }))) return;
+      await git.submitChanges(state.document.path, path => {
+        if (path === state.document.path) return refreshLocalFile();
+      }).catch(error => notify(error.message, true));
+    };
+    init();
+    return;
+  }
   const directoryEvents = new EventSource("/api/events");
   directoryEvents.onmessage = event => {
     const change = JSON.parse(event.data);

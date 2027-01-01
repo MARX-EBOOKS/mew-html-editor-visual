@@ -533,7 +533,8 @@
     const blocked = !valid() || !!session.applying;
     ui.apply.disabled = blocked || !current() || !!session.saving;
     ui.advance.disabled = ui.all.disabled = ui.apply.disabled || !session.provider.apply || session.content?.apply === false;
-    ui.save.disabled = ui.advance.disabled || !workspace()?.save;
+    ui.save.hidden = !!ownerOf(session?.context.editor)?.MEWBackend?.issueMode;
+    ui.save.disabled = ui.save.hidden || ui.advance.disabled || !workspace()?.save;
     ui.save.textContent = session?.stale ? t`更新中....` : t`替换&保存`;
     const { position = 0, items = [], selection } = session || {};
     const [first, last] = selection?.queueRange || [position, position];

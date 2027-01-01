@@ -5,12 +5,16 @@ on:
     branches: [main]
     paths:
       - git-editor.html
+      - build-pages.mjs
+      - package*.json
       - public/**
       - tests/**
       - .github/workflows/pages.yml
   pull_request:
     paths:
       - git-editor.html
+      - build-pages.mjs
+      - package*.json
       - public/**
       - tests/**
       - .github/workflows/pages.yml
@@ -28,6 +32,7 @@ jobs:
         run: |
           node --check public/git-platform.js
           node --check public/app.js
+          node --check public/issue.js
           node --test tests/*.test.mjs
 
   deploy:
@@ -49,10 +54,8 @@ jobs:
       - uses: actions/configure-pages@v5
       - name: Assemble static site
         run: |
-          mkdir _site
-          cp git-editor.html _site/index.html
-          cp git-editor.html _site/git-editor.html
-          cp -R public _site/public
+          npm ci --omit=dev --ignore-scripts --omit=optional
+          node build-pages.mjs _site
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v4
         with:

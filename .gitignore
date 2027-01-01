@@ -4,3 +4,5 @@ __pycache__/
 temp/
 tmp/
 useaicoding.py
+dist-reader/
+dist-reader-*/

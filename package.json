@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:pages": "node build-pages.mjs",
+    "build:reader": "node build-reader.mjs",
     "start": "node reader-server.js -p 17000",
     "start:editor": "node server.js",
     "test": "node tests/run.mjs unit",

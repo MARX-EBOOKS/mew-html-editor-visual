@@ -20,7 +20,7 @@ function sourceDecorations(index, items, documentModel, hover, highlighted = tru
   return marks.sort((a, b) => (a.end - a.start) - (b.end - b.start)).map(({ start, end, options, item }) =>
     Object.defineProperty({ range: documentModel.rangeAt(start, end), options }, 'reviewItem', { value: item }));
 }
-function sourceHover(item, model, command) {
+function sourceHover(item, model, command, canSave = true) {
   const { html, pdf } = item.comparison || {};
   const request = { model: model.uri?.toString(), version: model.getVersionId?.(), id: item.id };
   if (item.selection) request.selection = { html, pdf, start: item.sourceStart, end: item.sourceEnd, missing: item.missing, showAll: item.showAll };
@@ -44,7 +44,7 @@ function sourceHover(item, model, command) {
   if (target === undefined && !item.missing) return { value: original, isTrusted: false };
   const label = link('PDF:');
   let value = `HTML: ${original}\n\n` + (item.missing ? `${label} ${pdfT`OCR 层缺少相关文字。`}` : `${label} ${target}`);
-  if (command && !item.missing && !item.readOnly) value += '\n\n' + link(pdfT`替换&保存`, { ...request, save: true });
+  if (canSave && command && !item.missing && !item.readOnly) value += '\n\n' + link(pdfT`替换&保存`, { ...request, save: true });
   return { value, isTrusted };
 }
 function fontSummary(runs) {
@@ -798,8 +798,9 @@ function onSources(editor, pdf, enabled, diffEnabled) {
   if (nativeEditor || !registered) host.bindSuggestions(editor,
     registered ? undefined : model => locator.prepareReview({ editor, model }) ? suggestions(locator.completeReview()) : [],
     nativeEditor ? suggestions(data) : undefined);
+  const canSave = !editor.getDomNode?.()?.ownerDocument?.defaultView?.MEWBackend?.issueMode;
   highlights.updateSource(editor, [data, enabled], () => {
-    const editorId = editor.getId?.(), hover = item => sourceHover(item, context.model, editorId && `${editorId}:${actionId}`);
+    const editorId = editor.getId?.(), hover = item => sourceHover(item, context.model, editorId && `${editorId}:${actionId}`, canSave);
     return sourceDecorations(data.index, data.items, context.documentModel, hover, !!enabled);
   });
   if (diffEnabled) selection(window)?.showReviewPointer(editor, data.items, data);
@@ -822,7 +823,7 @@ function onSources(editor, pdf, enabled, diffEnabled) {
     const data = reviewRequest(context, null, true);
     if (!data) return;
     const { item, items } = data;
-    if (request.save && !item.readOnly && !item.missing) {
+    if (canSave && request.save && !item.readOnly && !item.missing) {
       await locator.replacement({ item, items, context }).apply?.();
       return (nativeEditor ? editor : owner.mewWorkbench || owner.readerMonaco).save({ followPdf: false, model });
     }

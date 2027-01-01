@@ -494,6 +494,7 @@
       const tab = event.target.closest('[data-path]');
       if (tab) actions.activateDocument(tab.dataset.path);
     };
+    byId('importIssueBtn').onclick = actions.importIssue;
     if (actions.submitChanges) {
       byId('newFileBtn').hidden = byId('saveAsBtn').hidden = true;
       byId('submitChangeBtn').hidden = byId('gitConfigBtn').hidden = false;
@@ -525,6 +526,13 @@
       menu.hidden = false;
       for (let i = optionalActions.length - 1; i >= 0 && !fits(menu); i--) panel.prepend(optionalActions[i]);
     });
+  }
+  if (window.MEWBackend?.issueMode) {
+    byId('saveBtn').title = byId('saveBtn').textContent = t`保存到本地`;
+    byId('saveAllBtn').title = byId('saveAllBtn').textContent = t`全部保存到本地`;
+    const submit = byId('submitChangeBtn');
+    submit.title = t`预览并提交校改`;
+    byId('findBtn').before(submit);
   }
   setupHeaderActions();
   let tagPanel;

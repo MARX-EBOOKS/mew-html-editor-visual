@@ -2,6 +2,7 @@ const t = globalThis.MewTranslate || String.raw;
 // index.html application: documents, persistence, Monaco models and commands.
 let editor, monaco, source, previewTimer = 0, openRevision = 0, closing = false;
 const PREVIEW_DELAY = 200;
+const issueMode = window.MEWBackend?.issueMode;
 const ui = window.MewEditorUI;
 if (!ui) throw new Error(t`MewEditorUI 未载入`);
 const { byId, notify } = ui;
@@ -39,7 +40,7 @@ async function restoreSession() {
     const workspace = await api('/api/tree');
     const config = window.MEWBackend?.config;
     sessionKey = 'mew.editor.session.v1:' + JSON.stringify([location.pathname, workspace.root,
-      config ? [config.provider, config.apiUrl, config.repository, config.branch, config.root] : null, syncSession]);
+      config ? [config.provider, config.apiUrl, config.repository, config.branch, config.root, ...(issueMode ? ["issue"] : [])] : null, syncSession]);
     const saved = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
     if (saved?.version !== 1 || !Array.isArray(saved.documents)) return;
     for (const entry of saved.documents) {
@@ -342,7 +343,7 @@ async function save({ model } = {}) {
   try {
     const data = await d.save(d.content);
     renderDocumentState(d);
-    notify(`Saved ${data.path}${d.dirty ? "; newer edits remain unsaved" : ""}`);
+    notify(issueMode && !d.dirty ? t`已保存到本地：${data.path}` : `Saved ${data.path}${d.dirty ? "; newer edits remain unsaved" : ""}`);
     return !d.dirty;
   } catch (e) {
     notify(e.message);
@@ -359,7 +360,7 @@ async function saveAll() {
     }
   }
   renderDocumentState();
-  notify(hasDirtyDocuments() ? "Saved snapshots; newer edits remain unsaved" : "Saved all");
+  notify(hasDirtyDocuments() ? "Saved snapshots; newer edits remain unsaved" : issueMode ? t`已全部保存到本地` : "Saved all");
 }
 function refreshPreview() {
   clearTimeout(previewTimer);
@@ -596,7 +597,14 @@ async function initMonaco(editorApi) {
   });
   ui.mountTagPanel(source, editTag, openSiblingFile, settings, saveSettings);
   ui.bindWorkbench({
-    submitChanges: window.MEWBackend && (() => window.MEWBackend.submitChanges().catch(error => notify(error.message))),
+    importIssue: () => import('./issue.js').then(module => module.importIssue(state.docs, openFile)).catch(error => notify(error.message)),
+    submitChanges: window.MEWBackend && (async () => {
+      if (issueMode && hasDirtyDocuments()) {
+        await saveAll();
+        if (hasDirtyDocuments()) return;
+      }
+      await window.MEWBackend.submitChanges(state.path, checkExternalUpdate).catch(error => notify(error.message));
+    }),
     configureGit: () => { location.href = "../git-editor.html"; },
     newFile, save, saveAs, saveAll,
     undo: () => source.undo(), redo: () => source.redo(), find: () => source.toggleFind(),
@@ -650,6 +658,6 @@ ui.tree.configure({
   activePath: () => state.path
 });
 ui.tree.refresh();
-core.loadMonaco().then(initMonaco, error => {
+core.loadMonaco(new URL('../monaco/min/vs', location.href).href).then(initMonaco, error => {
   ui.showMonacoError(error);
 });

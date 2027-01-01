@@ -1,13 +1,14 @@
 (() => {
   const t = globalThis.MewTranslate || String.raw;
-  if (new URLSearchParams(location.search).get("git") !== "1") return;
+  const reader = window.MewIssueReader;
+  if (!reader && new URLSearchParams(location.search).get("git") !== "1") return;
 
   const DEFAULT_CSS = `body { background: #fff; color: #1d2430; font-family: "Times New Roman", serif; line-height: 1.5; }\na { color: #1167b1; }\n`;
   const GITHUB_API_VERSION = "2026-03-10";
   const TOKEN_KEY = "mew.git.token";
   const CONFIG_KEY = "mew.git.config";
-  let config;
-  try { config = JSON.parse(sessionStorage.getItem(CONFIG_KEY) || "null"); } catch {}
+  let config = reader && { ...reader.git, submission: "issue" };
+  if (!reader) try { config = JSON.parse(sessionStorage.getItem(CONFIG_KEY) || "null"); } catch {}
   if (!config?.provider || !config.repository || !config.branch) {
     location.replace("../git-editor.html");
     return;
@@ -22,8 +23,9 @@
   if (apiOrigin.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(apiOrigin.hostname)) {
     throw new Error("Git API must use HTTPS (plain HTTP is allowed only on localhost)");
   }
-  const token = sessionStorage.getItem(TOKEN_KEY) || "";
-  const scope = [config.provider, config.apiUrl, config.repository, config.branch, config.root].join("|");
+  const issueMode = config.submission === "issue";
+  const token = issueMode ? "" : sessionStorage.getItem(TOKEN_KEY) || "";
+  const scope = [config.provider, config.apiUrl, config.repository, config.branch, config.root].join("|") + (issueMode ? "|issue" : "");
   const baseFiles = new Map();
   let stagedCount = 0;
 
@@ -97,10 +99,25 @@
       if (mode === "get") operation = store.get(`${scope}|${value}`);
       else if (mode === "put") operation = store.put({ ...value, id: `${scope}|${value.path}`, scope });
       else if (mode === "delete") operation = store.delete(`${scope}|${value}`);
-      else operation = store.getAll();
-      operation.onsuccess = () => resolve(mode === "all" ? operation.result.filter(item => item.scope === scope) : operation.result);
-      operation.onerror = () => reject(operation.error);
-      transaction.oncomplete = () => db.close();
+      else if (mode === "discard") {
+        // Check all selected snapshots in one transaction, including changes from other tabs.
+        for (const draft of value) {
+          const read = store.get(draft.id);
+          read.onsuccess = () => {
+            const current = read.result;
+            if (current?.text !== draft.text || current.baseVersion !== draft.baseVersion) return transaction.abort();
+            store.delete(draft.id);
+          };
+        }
+      } else operation = store.getAll();
+      transaction.onabort = () => {
+        db.close();
+        reject(transaction.error || new Error(t`草稿已变化，请重新打开投稿窗口`));
+      };
+      transaction.oncomplete = () => {
+        db.close();
+        resolve(mode === "all" ? operation.result.filter(item => item.scope === scope) : operation?.result);
+      };
     });
   }
   const getDraft = path => draftOperation("get", path);
@@ -122,7 +139,7 @@
     const { data } = await request(`${githubRepo}/contents/${encodePath(path)}?ref=${encodeURIComponent(config.branch)}`);
     if (data.type !== "file") throw new Error("Not a file");
     let content = data.content;
-    if (!content) content = (await request(`${githubRepo}/git/blobs/${encodeURIComponent(data.sha)}`)).data.content;
+    if (!content && data.size !== 0) content = (await request(`${githubRepo}/git/blobs/${encodeURIComponent(data.sha)}`)).data.content;
     return { text: decodeBase64(content), version: data.sha };
   }
   async function gitlabList(path) {
@@ -148,7 +165,7 @@
   async function readFile(path) {
     const relative = cleanPath(path);
     const remote = remotePath(relative);
-    const current = await providerRead(remote);
+    const current = (reader && baseFiles.get(relative)) || await providerRead(remote);
     baseFiles.set(relative, current);
     const draft = await getDraft(relative);
     if (draft) return { path: relative, text: draft.text, mtime: draft.baseVersion };
@@ -190,6 +207,7 @@
     const conflicts = [];
     for (const draft of drafts) {
       const current = await readAtVersion(remotePath(draft.path));
+      if (issueMode) draft.original = current.text;
       if (current.version !== draft.baseVersion) conflicts.push(draft.path);
     }
     if (conflicts.length) throw new Error(t`目标分支中的文件已经变化，请重新打开后再提交：${conflicts.join(", ")}`);
@@ -299,9 +317,17 @@
     }
     throw new Error(t`GitLab fork 尚未准备完成，请稍后再次提交。`);
   }
-  async function submitChanges() {
+  async function submitChanges(activePath, refresh) {
     const drafts = await allDrafts();
-    if (!drafts.length) return alert(t`没有已暂存的修改。先编辑文件并点击 Save。`);
+    if (!drafts.length) return alert(issueMode ? t`暂无修改，请先编辑文件。` : t`没有已暂存的修改。先编辑文件并点击 Save。`);
+    if (issueMode) {
+      return (await import("./issue.js")).submitIssue(config, drafts, activePath,
+        draft => verifyDrafts([draft], providerRead), async selection => {
+          await draftOperation("discard", selection);
+          await updateSubmitButton();
+          await Promise.all(selection.map(draft => refresh(draft.path)));
+        });
+    }
     if (!token) throw new Error(t`缺少访问令牌，请返回连接页面重新填写。`);
     const title = prompt(t`PR/MR 标题`, `Edit ${drafts.length} file${drafts.length === 1 ? "" : "s"} with MEW editor`);
     if (!title) return;
@@ -371,6 +397,7 @@
     return (await request(`${gitlabProject}/repository/branches/${encodeURIComponent(config.branch)}`)).data.commit.id;
   }
   function connectEvents(onChange) {
+    if (issueMode) return; // Keep anonymous requests for browsing and submission.
     let previous;
     let previousVersion;
     let busy = false;
@@ -398,10 +425,13 @@
   async function updateSubmitButton() {
     stagedCount = (await allDrafts()).length;
     const button = document.getElementById("submitChangeBtn");
-    if (button) button.textContent = t`提交 ${config.provider === "github" ? "PR" : "MR"}${stagedCount ? ` (${stagedCount})` : ""}`;
+    if (button) {
+      const count = stagedCount ? ` (${stagedCount})` : "";
+      button.textContent = issueMode ? t`提出修改${count}` : t`提交 ${config.provider === "github" ? "PR" : "MR"}${count}`;
+    }
   }
 
-  window.MEWBackend = { api, rawUrl, openRaw, connectEvents, submitChanges, config, updateSubmitButton };
+  window.MEWBackend = { api, readFile, stageFile, rawUrl, openRaw, connectEvents, submitChanges, config, issueMode, updateSubmitButton };
   document.title = `MEW · ${config.repository}`;
   window.addEventListener("DOMContentLoaded", updateSubmitButton);
 })();

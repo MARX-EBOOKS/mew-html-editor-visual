@@ -23,7 +23,7 @@
   let reviewPointer = null, defaultPointer = null;
   let viewer = null, viewerEvents, revision = 0, timer, stopped = false, visualDocument;
   let preferenceWrites = Promise.resolve(), notified = false, interactionId = 0;
-  const settings = await fetch('/api/reader/settings').then(response => response.ok && response.json()).catch(() => null);
+  const settings = window.MewIssueReader?.settings() ?? await fetch('/api/reader/settings').then(response => response.ok && response.json()).catch(() => null);
   if (window.PdfSelection) return;
   let diffHighlight = settings?.diffHighlight !== false, sourceDiffHighlight = (settings?.sourceDiffHighlight ?? diffHighlight) !== false;
   let selectionHighlight = settings?.selectionHighlight !== false, allSelectionPopups = settings?.allSelectionPopups === true;
@@ -140,6 +140,7 @@
     get interactionId() { return interactionId; }
   };
   function savePreference(key, value, message) {
+    if (window.MewIssueReader) return window.MewIssueReader.settings({ [key]: value });
     preferenceWrites = preferenceWrites.then(async () => {
       const response = await fetch('/api/reader/settings', { method: 'PUT',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [key]: value }) });

@@ -5,6 +5,9 @@
 // node gitea-server.js --docker    从宿主机连接 Compose 映射端口，不管理容器
 // node gitea-server.js [--pdf-root 本地目录或HTTP(S)目录网址] [-p 17000]
 import http from "node:http";
+import { spawn } from "node:child_process";
+import { connect } from "node:net";
+import { once } from "node:events";
 import { createReadStream, existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -22,6 +25,7 @@ const { values: opt } = parseArgs({ options: {
   "editor-url": { type: "string" },
   "gitea-url": { type: "string" },
   install: { type: "boolean" },
+  "no-gitea": { type: "boolean" }, // 只连接，不启动工作目录中的 Gitea
   docker: { type: "boolean" },
   "pdf-root": { type: "string" },
   port: { type: "string", short: "p" },
@@ -107,7 +111,7 @@ if (opt.install || opt.docker) {
       a.className = "ui button";
       a.textContent = mode === "edit" ? "MEW 编辑" : "对照编辑";
       const params = new URLSearchParams({repo, branch, file, mode, user, server: location.hostname});
-      if (!file && path && mode === "compare") params.set("dir", path);
+      if (!file && path) params.set("dir", path);
       if (known) params.set("client", known);
       a.href = (known ? editor + "/open?" : settings + "#mew?") + params;
       a.target = "_blank";
@@ -153,7 +157,8 @@ function library(repo, source, root) {
     const directory = v.pages?.directory ?? v.htmlRoot ?? config.htmlRoot ?? ".";
     const dir = path.posix.normalize(directory).replace(/\/$/, "").replace(/^\.$/, "");
     // 配置开头的 ../ 是 pdf/ 的别名，不访问服务器父目录。
-    const pdf = (v.pdf?.file ?? v.pdf ?? config.pdf?.file ?? config.pdf)?.replace(/^\.\.\//, "pdf/");
+    const sourcePdf = (v.pdf?.file ?? v.pdf ?? config.pdf?.file ?? config.pdf);
+    const pdf = sourcePdf?.replace(/^\.\.\//, "pdf/");
     const pattern = v.pages?.pattern ?? v.pagePattern ?? config.pagePattern;
     if (!pdf || !pattern) throw Error("卷 " + id + " 缺少 pdf 或 pagePattern");
     if (dir) valid(dir);
@@ -168,7 +173,7 @@ function library(repo, source, root) {
     }
     const list = v.pages?.list ?? (Array.isArray(v.pages) ? v.pages : []);
     return { dir: [root, dir].filter(Boolean).join("/"), pattern: new RegExp(pattern, "i"), list: new Set(list.map(String)),
-      pdf: remote ? null : pdf,
+      pdf: remote ? null : pdf, fallback: sourcePdf !== pdf ? valid(sourcePdf.slice(3)) : null,
       info: { id, title: v.title ?? config.title ?? id, shortTitle: v.shortTitle ?? v.title ?? id,
         pageLabel: v.pageLabel ?? config.pageLabel ?? "{page}", toc: v.toc || [],
         pdfUrl: remote?.href ?? "/api/reader/pdf/" + encodeURIComponent(id) } };
@@ -350,7 +355,7 @@ async function oauth(req, res, url) {
   if (url.host !== flow.host || !flow.code || !req.headers.cookie?.split(/; */).includes("oauth_" + state + "=" + flow.nonce))
     fail(403, "请在发起授权的浏览器中完成登录");
   pending.delete(state);
-  const { repo, branch, user } = Object.fromEntries(new URLSearchParams(flow.query));
+  const { repo, branch, user, server } = Object.fromEntries(new URLSearchParams(flow.query));
   const s = { repo, branch, scope: flow.scope, host: flow.host, client: flow.client, clients: new Set(), lastUsed: Date.now() };
   await exchange(s, { grant_type: "authorization_code", code: flow.code, redirect_uri: callback, code_verifier: flow.verifier });
   const identity = await fetch(gitea + "/api/v1/user", { headers: { Authorization: "Bearer " + s.token }, redirect: "error" });
@@ -362,13 +367,18 @@ async function oauth(req, res, url) {
   const id = randomUUID();
   s.id = id;
   sessions.set(id, s);
-  res.setHeader("Set-Cookie", ["mew=" + id + "; Path=/; HttpOnly; SameSite=Lax" + secure,
+  // 只记住重新授权所需的工作区参数，不持久化令牌或会话。
+  const workspace = new URLSearchParams({ repo, branch, user, server, client: flow.client, dir: flow.scope });
+  res.setHeader("Set-Cookie", ["workspace=" + workspace + "; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax" + secure,
+    "mew=" + id + "; Path=/; HttpOnly; SameSite=Lax" + secure,
     "oauth_" + state + "=; Path=/oauth/finish; Max-Age=0; HttpOnly; SameSite=Lax"]);
   return redirect(res, "/open" + flow.query);
 }
 
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+
 async function open(req, res, url, session) {
-  const { repo, branch, file, mode, user } = Object.fromEntries(url.searchParams);
+  let { repo, branch, file, mode, user } = Object.fromEntries(url.searchParams);
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !branch || !/^\d+$/.test(user)) fail(400, "需要 Gitea 用户、仓库和分支");
   valid(repo); valid(branch);
   if (file) valid(file);
@@ -379,11 +389,26 @@ async function open(req, res, url, session) {
   const host = createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 24) + "." + workspaceDomain;
   if (req.headers.host !== host) return redirect(res, scheme + host + url.pathname + url.search);
   if (!session) return authorize(res, url, host, scope);
-  if (mode !== "compare") return redirect(res, "/index.html" + (file ? "?file=" + encodeURIComponent(file) : ""));
-  await index(session);
-  if (session.error) fail(400, session.error);
+  let compare = mode === "compare";
+  if (!file || compare) await index(session);
+  if (compare && session.error) fail(400, session.error);
+  if (!file) {
+    const folders = [scope];
+    for (const dir of folders) {
+      const entries = session.dirs.get(dir) || [];
+      entries.sort(byName);
+      const first = entries.find(e => e.type === "file" && /\.(html?|md|markdown|css|js|json|txt|xml)$/i.test(e.name));
+      if (first) {
+        file = first.path;
+        compare = compare && session.locations.has(file);
+        break;
+      }
+      for (const entry of entries) if (entry.type === "dir") folders.push(entry.path);
+    }
+    if (!file) fail(404, "当前目录及子目录没有可编辑文件");
+  }
+  if (!compare) return redirect(res, "/index.html?file=" + encodeURIComponent(file));
   if (!session.volumes.length) fail(404, "请在当前目录或其上级目录添加 " + manifest);
-  if (!file && session.pages.size) return redirect(res, "/reader.html?view=combined");
   const item = session.locations.get(file);
   if (!item) fail(404, file ? "此文件未匹配对照阅读配置：" + file : "该分支没有匹配对照阅读配置的卷页");
   return redirect(res, "/reader.html?view=combined&" + new URLSearchParams({ volume: item.volume, page: item.page }));
@@ -414,6 +439,11 @@ async function serve(req, res) {
   const url = new URL(req.url, origin);
   const route = url.pathname;
   if (route === "/oauth/callback" || route === "/oauth/finish") return oauth(req, res, url);
+  if (route === "/titlebar-test-reader.json" || route === "/titlebar-test-editor.json") {
+    const manifest = JSON.parse(await readFile(path.join(here, "public", route), "utf8"));
+    if (route === "/titlebar-test-reader.json") manifest.start_url = "./reader.html?view=combined";
+    return send(res, manifest, "application/manifest+json");
+  }
   const id = req.headers.cookie?.match(/(?:^|; *)mew=([\w-]+)/)?.[1];
   const s = sessions.get(id);
   if (s && s.host !== host) fail(403, "会话不匹配");
@@ -423,6 +453,14 @@ async function serve(req, res) {
     logout(id);
     res.setHeader("Set-Cookie", "mew=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
     return send(res, "已退出，请从 Gitea 文件页重新打开。", "text/plain; charset=utf-8");
+  }
+  if (!s && (route === "/reader.html" || route === "/index.html")) {
+    const saved = req.headers.cookie?.match(/(?:^|; *)workspace=([^;]+)/)?.[1];
+    if (saved) {
+      const params = new URLSearchParams(saved);
+      params.set("mode", route === "/reader.html" ? "compare" : "edit");
+      return redirect(res, "/open?" + params);
+    }
   }
   if (!s) return send(res, "请从 Gitea 分支文件页点击 MEW 编辑或对照编辑。", "text/plain; charset=utf-8", 401);
   const file = url.searchParams.get("path") || "";
@@ -437,7 +475,7 @@ async function serve(req, res) {
   if (route === "/api/tree") {
     await index(s);
     const entries = s.dirs.get(file) || [];
-    entries.sort((a,b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name, undefined, { numeric:true }));
+    entries.sort((a,b) => a.type.localeCompare(b.type) || byName(a, b));
     return send(res, { root: s.repo + "@" + s.branch, entries });
   }
   if (route === "/api/reader/settings") {
@@ -475,7 +513,8 @@ async function serve(req, res) {
   if (route.startsWith("/api/reader/pdf/") && v?.pdf) {
     // 以宿主机实际路径为边界，不能用仓库中的配置穿过符号链接读取其他文件。
     const root = await realpath(pdfRoot);
-    const target = await realpath(path.join(root, v.pdf));
+    const primary = path.join(root, v.pdf);
+    const target = await realpath(v.fallback && !existsSync(primary) ? path.join(root, v.fallback) : primary);
     const rel = path.relative(root, target);
     if (path.isAbsolute(rel) || rel.split(path.sep)[0] === ".." || !/\.pdf$/i.test(target)) fail(403, "PDF 超出允许目录");
     return pdf(req, res, target);
@@ -498,10 +537,53 @@ async function serve(req, res) {
   return send(res, data, mime[path.extname(name)] || "application/octet-stream");
 }
 
-http.createServer((req,res) => serve(req,res).catch(error => {
+const server = http.createServer((req,res) => serve(req,res).catch(error => {
   if (res.headersSent) return res.destroy();
   const result = { error: error.message };
   if (error.status === 409) Object.assign(result, { code: error.code, mtime: error.mtime });
   send(res, result, undefined, error.status || (error.code === "ENOENT" ? 404 : 400));
-})).listen(port, "127.0.0.1", () => console.log("MEW 已就绪，编辑器端口：" + port + "，请从 " + (publicGit?.origin || gitea) + " 的仓库页打开。"));
+}));
+
+async function startGitea() {
+  const exe = path.resolve(work, linux ? "gitea" : "gitea.exe");
+  if (opt.docker || opt["no-gitea"] || !existsSync(exe)) return;
+  const socket = connect(giteaPort, "127.0.0.1");
+  try {
+    await once(socket, "connect");
+    return;
+  } catch (error) {
+    if (error.code !== "ECONNREFUSED") throw error;
+  } finally {
+    socket.destroy();
+  }
+
+  const child = spawn(exe, ["web", "--work-path", path.resolve(work), "--custom-path", custom,
+    "--config", path.resolve(ini), "--port", String(giteaPort)], { cwd: work, stdio: "inherit" });
+  await once(child, "spawn");
+  let stopping = false;
+  function stop(signal) {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    server.closeAllConnections();
+    if (!signal) return;
+    // Windows 控制台会把 Ctrl+C 同时发给两个进程。
+    if (linux) child.kill(signal);
+    setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+  }
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  if (!linux) process.on("SIGBREAK", stop);
+  child.once("exit", (code, signal) => {
+    if (stopping) return;
+    console.error("Gitea 已退出，关闭编辑器", signal || code);
+    process.exitCode = 1;
+    stop();
+  });
+}
+
+server.listen(port, "127.0.0.1");
+await once(server, "listening");
+await startGitea();
+console.log("MEW 已就绪，编辑器端口：" + port + "，请从 " + (publicGit?.origin || gitea) + " 的仓库页打开。");
 

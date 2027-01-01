@@ -92,7 +92,7 @@
         if (pdfReady) changePdfSettings({ horizontal: !pdfSettings.horizontal });
       }],
       ["mode", t`切换源码／可视化编辑`, listeners.mode],
-      ["workspace", t`分合窗`, listeners.workspace]
+      ...(window.MewIssueReader ? [] : [["workspace", t`分合窗`, listeners.workspace]])
     ].map(([id, label, run], index) => editor.addAction({
       id: `mew.reader.${id}`, label,
       run: async () => { try { await run(); } catch (error) { notify(error.message, true); } },
@@ -106,6 +106,7 @@
   }
 
   function saveSettings(patch) {
+    if (window.MewIssueReader) return window.MewIssueReader.settings(patch);
     fetch("/api/reader/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch), keepalive: true }).catch(() => {});
   }
 
@@ -179,7 +180,7 @@
   ];
   function setDirty(dirty) {
     const save = byId("saveBtn");
-    const label = dirty ? t`保存*` : t`保存`;
+    const label = window.MewIssueReader ? t`保存到本地` + (dirty ? "*" : "") : dirty ? t`保存*` : t`保存`;
     save.classList.toggle("dirty", dirty);
     if (save.textContent !== label) save.textContent = label;
     for (const [id, , title, suffix] of pageButtons) {
@@ -576,6 +577,7 @@
     return pdfRuntimePromise;
   }
   async function setPdf(options) {
+    if (window.MewIssueReader) body.classList.toggle("no-pdf", !options.url);
     pendingPdfOptions = options;
     const pdfjs = await ensurePdfRuntime();
     if (options !== pendingPdfOptions) return;

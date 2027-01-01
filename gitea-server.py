@@ -1,4 +1,4 @@
-"""python gitea-server.py [--docker] [--install] [-p PORT]
+"""python gitea-server.py [--docker] [--install] [--no-gitea] [-p PORT]
 Dependencies: fastapi, starlette>=0.49.1, uvicorn, httpx. Run a single worker.
 """
 import argparse
@@ -16,7 +16,7 @@ import secrets
 import sys
 from time import monotonic
 from types import SimpleNamespace
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -83,7 +83,7 @@ FOOTER = r"""{{/* MEW Gitea editor */}}
       a.className = "ui button";
       a.textContent = mode === "edit" ? "MEW 编辑" : "对照编辑";
       const params = new URLSearchParams({repo, branch, file, mode, user, server: location.hostname});
-      if (!file && path && mode === "compare") params.set("dir", path);
+      if (!file && path) params.set("dir", path);
       if (known) params.set("client", known);
       a.href = (known ? editor + "/open?" : settings + "#mew?") + params;
       a.target = "_blank";
@@ -107,6 +107,7 @@ def options(args=None):
         parser.add_argument("--" + name)
     parser.add_argument("--docker", action="store_true")
     parser.add_argument("--install", action="store_true")
+    parser.add_argument("--no-gitea", action="store_true", help="只连接，不启动工作目录中的 Gitea")
     parser.add_argument("--port", "-p", type=int, default=os.getenv("MEW_EDITOR_PORT"))
     parser.add_argument("--gitea-port", type=int, default=os.getenv("MEW_GITEA_PORT"))
     o = parser.parse_args(args)
@@ -127,6 +128,11 @@ def options(args=None):
     if o.port == o.gitea_port or not all(1 <= n <= 65535 for n in (o.port, o.gitea_port)):
         parser.error("编辑器和 Gitea 需要不同且有效的端口")
     o.git = f"http://127.0.0.1:{o.gitea_port}"
+    exe = Path(work).resolve() / ("gitea" if linux else "gitea.exe")
+    o.command = None
+    if not (o.docker or o.install or o.no_gitea) and exe.is_file():
+        o.command = [exe, "web", "--work-path", exe.parent, "--custom-path", custom.resolve(),
+                     "--config", ini.resolve(), "--port", str(o.gitea_port)]
     o.editor = urlsplit(o.editor_url or f"http://127.0.0.1:{o.port}")
     o.public = urlsplit(o.gitea_url) if o.gitea_url else None
     for u in filter(None, (o.editor, o.public)):
@@ -154,6 +160,46 @@ def options(args=None):
             parser.error("--pdf-root 请使用不含凭据、查询参数和片段的目录网址")
         o.base = o.pdf_root.rstrip("/") + "/"
     return o
+
+
+@asynccontextmanager
+async def local_gitea(o, server):
+    if not o.command or server is None:
+        yield
+        return
+    try:
+        _, writer = await asyncio.open_connection("127.0.0.1", o.gitea_port)
+    except ConnectionRefusedError:
+        pass
+    else:
+        writer.close()
+        await writer.wait_closed()
+        yield
+        return
+
+    child = await asyncio.create_subprocess_exec(*o.command, cwd=o.command[0].parent)
+
+    async def watch():
+        code = await child.wait()
+        if not server.should_exit:
+            print(f"Gitea 已退出（{code}），关闭编辑器", file=sys.stderr)
+            server.should_exit = True
+            server.gitea_failed = True
+
+    task = asyncio.create_task(watch())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(ProcessLookupError):
+            # Windows 控制台会把 Ctrl+C 同时发给两个进程。
+            if os.name != "nt" and child.returncode is None:
+                child.terminate()
+            try:
+                await asyncio.wait_for(child.wait(), 5)
+            except asyncio.TimeoutError:
+                child.kill()
+                await child.wait()
 
 
 class Failure(Exception):
@@ -190,6 +236,7 @@ def library(config, dirs, base, root):
         pattern = spec.get("pattern") or v.get("pagePattern") or config.get("pagePattern")
         if not pdf or not pattern:
             raise ValueError(f"卷 {vid} 缺少 pdf 或 pagePattern")
+        fallback = valid(pdf[3:]) if pdf.startswith("../") else None
         pdf = re.sub(r"^\.\./", "pdf/", pdf)
         if re.match("https?://", pdf, re.I):
             u = urlsplit(pdf)
@@ -204,7 +251,7 @@ def library(config, dirs, base, root):
                     shortTitle=v.get("shortTitle", v.get("title", vid)),
                     pageLabel=v.get("pageLabel", config.get("pageLabel", "{page}")), toc=v.get("toc") or [],
                     pdfUrl=remote or "/api/reader/pdf/" + quote(vid, safe=""))
-        volumes[vid] = SimpleNamespace(info=info, directory=directory, pdf=None if remote else pdf)
+        volumes[vid] = SimpleNamespace(info=info, directory=directory, pdf=None if remote else pdf, fallback=fallback)
         regex = re.compile(re.sub(r"\(\?<(\w+)>", r"(?P<\1>", pattern), re.I)
         allowed = set(map(str, spec.get("list") or []))
         for entry in dirs.get(directory, []):
@@ -381,7 +428,8 @@ def create_app(o):
 
     @asynccontextmanager
     async def lifespan(app):
-        async with httpx.AsyncClient(base_url=o.git, timeout=60, trust_env=False) as http:
+        async with local_gitea(o, getattr(app.state, "server", None)), httpx.AsyncClient(
+                base_url=o.git, timeout=60, trust_env=False) as http:
             app.state.http = http
             task = asyncio.create_task(cleanup())
             try:
@@ -423,16 +471,28 @@ def create_app(o):
             response = RedirectResponse(git + "/login/oauth/authorize?" + urlencode(params), 303)
             response.set_cookie("oauth_" + state, nonce, path="/oauth/finish", max_age=300, **cookie)
             return response
-        if q.get("mode") != "compare":
-            return RedirectResponse("/index.html" + ("?file=" + quote(file, safe="") if file else ""), 303)
-        await s.index(o)
-        if s.error:
+        compare = q.get("mode") == "compare"
+        if not file or compare:
+            await s.index(o)
+        if compare and s.error:
             raise Failure(400, s.error)
+        if not file:
+            folders = [scope]
+            for directory in folders:
+                entries = sorted(s.dirs.get(directory, []), key=lambda e: natural(e["name"]))
+                file = next((e["path"] for e in entries if e["type"] == "file"
+                             and re.search(r"\.(html?|md|markdown|css|js|json|txt|xml)$", e["name"], re.I)), None)
+                if file:
+                    compare = compare and file in s.locations
+                    break
+                folders.extend(e["path"] for e in entries if e["type"] == "dir")
+            if not file:
+                raise Failure(404, "当前目录及子目录没有可编辑文件")
+        if not compare:
+            return RedirectResponse("/index.html?file=" + quote(file, safe=""), 303)
         if not s.volumes:
             raise Failure(404, "请在当前目录或其上级目录添加 " + MANIFEST)
         target = "/reader.html?view=combined"
-        if not file and s.pages:
-            return RedirectResponse(target, 303)
         item = s.locations.get(file)
         if not item:
             raise Failure(404, "此文件未匹配对照阅读配置：" + file if file else "该分支没有匹配对照阅读配置的卷页")
@@ -466,6 +526,9 @@ def create_app(o):
         sid = str(uuid4())
         sessions[sid] = s
         response = RedirectResponse("/open?" + urlencode(flow.query), 303)
+        workspace = {k: flow.query[k] for k in ("repo", "branch", "user", "server", "client")}
+        workspace["dir"] = flow.scope
+        response.set_cookie("workspace", urlencode(workspace), max_age=31536000, **cookie)
         response.set_cookie("mew", sid, **cookie)
         response.delete_cookie("oauth_" + state, path="/oauth/finish", **cookie)
         return response
@@ -479,6 +542,11 @@ def create_app(o):
         route, q = req.scope["path"], dict(req.query_params)
         if route in ("/oauth/callback", "/oauth/finish"):
             return await oauth(req, route, host, q)
+        if route in ("/titlebar-test-reader.json", "/titlebar-test-editor.json"):
+            manifest = json.loads((HERE / "public" / route[1:]).read_text("utf8"))
+            if route == "/titlebar-test-reader.json":
+                manifest["start_url"] = "./reader.html?view=combined"
+            return JSONResponse(manifest, media_type="application/manifest+json")
         sid = req.cookies.get("mew")
         s = sessions.get(sid)
         if s and s.closed:
@@ -495,7 +563,12 @@ def create_app(o):
                 sessions.pop(sid).close()
             response = PlainTextResponse("已退出，请从 Gitea 文件页重新打开。")
             response.delete_cookie("mew", **cookie)
+            response.delete_cookie("workspace", **cookie)
             return response
+        if not s and route in ("/reader.html", "/index.html") and req.cookies.get("workspace"):
+            params = dict(parse_qsl(req.cookies["workspace"]))
+            params["mode"] = "compare" if route == "/reader.html" else "edit"
+            return RedirectResponse("/open?" + urlencode(params), 303)
         if not s:
             return PlainTextResponse("请从 Gitea 分支文件页点击 MEW 编辑或对照编辑。", 401)
         file = q.get("path", "")
@@ -536,7 +609,10 @@ def create_app(o):
             return dict(item, text=content.decode(errors="replace"), mtime=version, editable=s.editable)
         if route.startswith("/api/reader/pdf/") and v and v.pdf:
             root = Path(o.pdf_root).resolve(strict=True)
-            target = (root / v.pdf).resolve(strict=True)
+            target = root / v.pdf
+            if v.fallback and not target.exists():
+                target = root / v.fallback
+            target = target.resolve(strict=True)
             if not target.is_relative_to(root) or target.suffix.lower() != ".pdf":
                 raise Failure(403, "PDF 超出允许目录")
             return FileResponse(target, media_type="application/pdf")
@@ -600,4 +676,11 @@ if __name__ == "__main__":
     opts = options()
     if not opts.install:
         print("请从", opts.gitea_url or opts.git, "的仓库页打开。")
-        uvicorn.run(create_app(opts), host="127.0.0.1", port=opts.port, access_log=False)
+        app = create_app(opts)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=opts.port,
+                                               access_log=False, lifespan="on", timeout_graceful_shutdown=5))
+        app.state.server = server
+        server.gitea_failed = False
+        server.run()
+        if not server.started or server.gitea_failed:
+            sys.exit(1)
