@@ -368,7 +368,7 @@ function refreshPreview() {
   ui.renderPreview({
     path: state.path,
     cssText: state.cssText,
-    html: editor.getValue(),
+    documentModel: doc(), editor,
     rawUrl: window.MEWBackend ? (dir, absolute) => window.MEWBackend.rawUrl(dir, absolute) : null
   });
 }

@@ -54,6 +54,16 @@ try {
   const word = await point(14);
   await page.mouse.dblclick(word.x, word.y);
   assert.equal((await check(23, 'double click')).text, 'extraordinary');
+  const frame = await (await page.waitForSelector('#preview')).contentFrame();
+  await frame.waitForFunction(() => {
+    const range = CSS.highlights.get('linked')?.values().next().value;
+    return range?.toString() === 'extraordinary' && range.startContainer.parentElement === document.querySelectorAll('p')[9];
+  }, null, { timeout: 4000 });
+  await frame.locator('p').nth(11).dblclick({ position: { x: 10, y: 8 } });
+  await page.waitForFunction(() => {
+    const editor = mewWorkbench.editor, selection = editor.getSelection();
+    return selection.startLineNumber === 12 && editor.getModel().getValueInRange(selection).trim() === 'Alpha';
+  }, null, { timeout: 4000 });
   assert.deepEqual(errors, []);
   console.log('Real Monaco: forward/backward dragging and double-click word selection reach the visible caret on the next frame (2,000 lines).');
 } finally {

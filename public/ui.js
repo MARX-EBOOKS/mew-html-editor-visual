@@ -351,17 +351,70 @@
     return { bg: style.getPropertyValue('--bg').trim(), ink: style.getPropertyValue('--ink').trim() };
   }
 
-  function renderPreview({ path, cssText, html, rawUrl }) {
+  function linkPreview(HtmlTextIndex, raw, revision) {
+    const index = new HtmlTextIndex(document.body, raw);
+    const send = span => parent.postMessage({ revision, ...span }, '*');
+    document.addEventListener('selectionchange', () => {
+      const selection = getSelection();
+      if (!selection.rangeCount || !document.hasFocus()) return;
+      CSS.highlights.delete('linked');
+      const span = index.offsets(selection.getRangeAt(0));
+      if (span) send(span);
+    });
+    window.addEventListener('message', event => {
+      if (event.source !== parent || event.data?.revision !== revision) return;
+      const { start, end } = event.data;
+      CSS.highlights.delete('linked');
+      getSelection().removeAllRanges();
+      const range = index.range(start, end);
+      if (!range) return;
+      CSS.highlights.set('linked', new Highlight(range));
+      const rect = range.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > innerHeight) scrollBy(0, rect.top - innerHeight / 3);
+    });
+    send();
+  }
+
+  let previewRevision = 0, disposePreview;
+  function renderPreview({ path, cssText, documentModel, editor, rawUrl }) {
+    disposePreview?.();
+    const revision = ++previewRevision;
+    const { source: html, raw, model, version } = documentModel.parse();
     const preview = byId('preview');
+    const current = () => editor.getModel() === model && model.getVersionId() === version;
+    function showSelection() {
+      if (!current()) return;
+      preview.contentWindow.postMessage({ revision, ...documentModel.textRange(editor.getSelection()) }, '*');
+    }
+    function receive(event) {
+      if (event.source !== preview.contentWindow || event.data?.revision !== revision || !current()) return;
+      const { start, end } = event.data;
+      if (start === undefined && end === undefined) return showSelection();
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || end > raw.length) return;
+      const range = documentModel.rangeAt(start, end, true);
+      editor.setSelection(range, 'preview');
+      editor.revealRangeInCenterIfOutsideViewport(range);
+    }
+    const listener = editor.onDidChangeCursorSelection(event => {
+      if (event.source !== 'preview') showSelection();
+    });
+    window.addEventListener('message', receive);
+    disposePreview = () => {
+      listener.dispose();
+      window.removeEventListener('message', receive);
+    };
     preview.hidden = false;
     const dir = path.split('/').slice(0, -1).join('/');
     const { bg, ink } = themeColors();
     const css = `${cssText ? `<style>${cssText}</style>` : '<link rel="stylesheet" href="/mewde.css">'}<style>body{background:${bg};color:${ink}}</style>`;
     const baseUrl = rawUrl?.(dir, true) || `/raw/${encodeURI(dir)}${dir ? '/' : ''}`;
-    preview.srcdoc = `<base href="${baseUrl}">` + css + html;
+    const script = `<script>addEventListener('DOMContentLoaded', () => (${linkPreview})(${window.MewEditorCore.HtmlTextIndex}, ${JSON.stringify(raw).replaceAll('<', '\\u003c')}, ${revision}))</script>`;
+    preview.srcdoc = `<base href="${baseUrl}">` + css + '<style>::highlight(linked){background:#569cff66}</style>' + script + html;
   }
 
   function clearPreview() {
+    disposePreview?.();
+    disposePreview = null;
     byId('preview').hidden = true;
     byId('preview').srcdoc = '';
   }

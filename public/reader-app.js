@@ -226,7 +226,7 @@
 
   function injectEditorDocument(text) {
     const href = issueReader ? git.rawUrl(state.document.path) : `/api/reader/resource/${encodeURIComponent(state.volume)}/`;
-    const base = `<base href="${href}">`;
+    const base = `<base href="${href}"><style data-reader-editor>::highlight(linked){background:#569cff66}</style>`;
     const style = '<style data-reader-editor>html{background:var(--reader-bg,#fff)}body{max-width:760px;margin:0 auto;padding:40px 48px 80px;background:var(--reader-bg,#fff);color:var(--reader-ink,#251f1b);caret-color:currentColor;font:18px/1.75 Georgia,"Noto Serif SC","SimSun",serif;outline:none}img{max-width:100%;height:auto}a{color:var(--reader-link,#8f2923)}.reader-ctrl-link a[href]{text-decoration:underline;cursor:pointer}body:focus{box-shadow:inset 0 0 0 2px #9d2b2430}</style>';
     if (/<head\b[^>]*>/i.test(text)) return text.replace(/<head\b[^>]*>/i, (head) => `${head}${base}${style}`);
     if (/<html\b[^>]*>/i.test(text)) return text.replace(/<html\b[^>]*>/i, (html) => `${html}<head>${base}${style}</head>`);
@@ -247,6 +247,8 @@
       source.setValue(state.document.content);
       if (resetSourceScroll) source.editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
       source?.focus();
+      const selection = source.editor.getSelection();
+      if (!selection.isEmpty()) source.editor.revealRangeInCenterIfOutsideViewport(selection);
     } else {
       renderVisual();
     }

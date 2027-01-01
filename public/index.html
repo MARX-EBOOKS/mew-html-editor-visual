@@ -108,7 +108,10 @@
     <div id="issueFiles"></div>
     <input id="issueTitle" aria-label="Issue 标题" maxlength="200">
     <textarea id="issueNote" rows="2" placeholder="校改说明（可留空）"></textarea>
-    <textarea id="issuePreview" readonly spellcheck="false" aria-label="Issue 正文"></textarea>
+    <div id="issueChanges"></div>
+    <details><summary>Issue 正文</summary>
+      <textarea id="issuePreview" readonly spellcheck="false" aria-label="Issue 正文"></textarea>
+    </details>
     <p id="issueHint"></p>
     <div id="issueSubmitError" role="status"></div>
     <form method="dialog" class="dialogActions">
@@ -133,7 +136,7 @@
     </form>
   </dialog>
   <script src="i18n.js"></script>
-  <script src="git-platform.js"></script>
+  <script data-issue-only src="git-platform.js"></script>
   <script src="../monaco/min/vs/loader.js"></script>
   <script src="editor-core.js"></script>
   <script src="tag-panel.js"></script>

@@ -20,12 +20,13 @@
   config.root = cleanPath(config.root || "");
   config.apiUrl = (config.apiUrl || (config.provider === "github" ? "https://api.github.com" : "https://gitlab.com/api/v4")).replace(/\/+$/, "");
   const apiOrigin = new URL(config.apiUrl);
-  if (apiOrigin.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(apiOrigin.hostname)) {
+  if (!reader?.read && apiOrigin.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(apiOrigin.hostname)) {
     throw new Error("Git API must use HTTPS (plain HTTP is allowed only on localhost)");
   }
+  if (document.currentScript?.hasAttribute("data-issue-only")) config.submission = "issue";
   const issueMode = config.submission === "issue";
   const token = issueMode ? "" : sessionStorage.getItem(TOKEN_KEY) || "";
-  const scope = [config.provider, config.apiUrl, config.repository, config.branch, config.root].join("|") + (issueMode ? "|issue" : "");
+  const scope = [config.provider, config.apiUrl, config.repository, config.branch, config.root, ...(config.issueRoot ? [config.issueRoot] : [])].join("|") + (issueMode ? "|issue" : "");
   const baseFiles = new Map();
   let stagedCount = 0;
 
@@ -160,12 +161,12 @@
     return { text: decodeBase64(data.content), version: data.last_commit_id };
   }
   const providerList = path => config.provider === "github" ? githubList(path) : gitlabList(path);
-  const providerRead = path => config.provider === "github" ? githubRead(path) : gitlabRead(path);
+  const providerRead = reader?.read || (path => config.provider === "github" ? githubRead(path) : gitlabRead(path));
 
   async function readFile(path) {
     const relative = cleanPath(path);
     const remote = remotePath(relative);
-    const current = (reader && baseFiles.get(relative)) || await providerRead(remote);
+    const current = (reader && !reader.read && baseFiles.get(relative)) || await providerRead(remote);
     baseFiles.set(relative, current);
     const draft = await getDraft(relative);
     if (draft) return { path: relative, text: draft.text, mtime: draft.baseVersion };
@@ -357,6 +358,7 @@
     return `${site}/${config.repository.split("/").map(encodeURIComponent).join("/")}/-/raw/${encodeURIComponent(config.branch)}`;
   }
   function rawUrl(path = "", directory = false) {
+    if (reader?.rawUrl) return reader.rawUrl(path, directory);
     const joined = remotePath(path);
     return `${webBase()}${joined ? `/${encodePath(joined)}` : ""}${directory && joined ? "/" : ""}`;
   }
@@ -433,5 +435,6 @@
 
   window.MEWBackend = { api, readFile, stageFile, rawUrl, openRaw, connectEvents, submitChanges, config, issueMode, updateSubmitButton };
   document.title = `MEW · ${config.repository}`;
-  window.addEventListener("DOMContentLoaded", updateSubmitButton);
+  if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", updateSubmitButton);
+  else updateSubmitButton();
 })();

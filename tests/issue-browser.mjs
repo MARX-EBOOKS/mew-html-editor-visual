@@ -8,7 +8,7 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [], requests = [];
   page.on('pageerror', error => { console.error(error); errors.push(error.message); });
-  const original = '<p>original</p>\n', text = '<p><i>校勘</i></p>\n';
+  const original = '<p>original</p>\n', text = '<p>校rig勘</p>\n';
   const tree = [{ name: 'doc.html', path: 'doc.html', type: 'file' }];
   let body, sha = 'abc';
   const current = () => ({ type: 'file', sha, last_commit_id: sha, content: btoa(original) });
@@ -42,9 +42,17 @@ try {
   });
   await page.goto('https://editor.test/project/');
   await page.fill('#repository', 'owner/repo');
-  assert.equal(await page.isVisible('#token'), false);
+  assert.equal(await page.locator('#submission, #token').count(), 0);
   await page.click('button[type=submit]');
   await page.waitForFunction(() => window.mewWorkbench);
+  await page.evaluate(() => {
+    const config = JSON.parse(sessionStorage.getItem('mew.git.config'));
+    sessionStorage.setItem('mew.git.config', JSON.stringify({ ...config, submission: 'pr' }));
+    sessionStorage.setItem('mew.git.token', 'old-token');
+  });
+  await page.reload();
+  await page.waitForFunction(() => window.mewWorkbench);
+  assert.equal(await page.evaluate(() => MEWBackend.issueMode), true);
   await page.evaluate(async text => {
     await mewWorkbench.openFile('other.html');
     ReplacementReview.register({
@@ -73,14 +81,17 @@ try {
   await page.click('#submitChangeBtn');
   await page.waitForSelector('#issueOpen[href]');
   body = await page.inputValue('#issuePreview');
+  assert.deepEqual(await page.locator('#issueChanges del').allTextContents(), ['o', 'inal']);
+  assert.deepEqual(await page.locator('#issueChanges ins').allTextContents(), ['校', '勘']);
   assert.equal(new URL(await page.getAttribute('#issueOpen', 'href')).searchParams.get('body'), body);
-  assert.ok(body.includes('+' + text));
+  assert.ok(body.includes('&lt;p&gt;<del>o</del><ins>校</ins>rig<del>inal</del><ins>勘</ins>&lt;/p&gt;'));
+  assert.ok(!body.includes('```diff'));
   assert.ok(!body.includes('private draft'));
   assert.equal(await page.textContent('#saveBtn'), '保存到本地');
   const other = page.locator('#issueFiles label').filter({ hasText: 'other.html' }).locator('input');
   await other.check();
   await page.waitForSelector('#issueOpen[href]');
-  assert.match(await page.inputValue('#issuePreview'), /private draft/);
+  assert.match(await page.inputValue('#issuePreview'), /other\.html/);
   await other.uncheck();
   assert.equal(await page.inputValue('#issuePreview'), body);
   await page.fill('#issueNote', '长'.repeat(1000));
@@ -118,6 +129,9 @@ try {
   await page.click('#importIssueBtn');
   await page.fill('#issueInput', 'https://github.com/owner/repo/issues/7');
   await page.click('#issueReview');
+  await page.waitForSelector('#issueList del');
+  assert.deepEqual(await page.locator('#issueList del').allTextContents(), ['o', 'inal']);
+  assert.deepEqual(await page.locator('#issueList ins').allTextContents(), ['校', '勘']);
   await page.click('#issueApply');
   await page.waitForSelector('#issueImport', { state: 'hidden' });
   assert.equal(await page.evaluate(() => mewWorkbench.editor.getValue()), text);

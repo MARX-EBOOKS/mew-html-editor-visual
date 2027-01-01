@@ -52,8 +52,56 @@ try {
   await reader.waitForFunction(() => document.querySelector('.mew-pdf-default-highlight > div'));
   assert.ok(await sourceMarks(), 'reload restores source highlights in the existing editor');
   assert.equal(context.pages().length, 2, 'reload reuses the paired editor');
+  const preview = await (await editor.waitForSelector('#preview')).contentFrame();
+  await preview.locator('p').evaluate(p => {
+    window.focus();
+    const start = p.textContent.indexOf('corrected');
+    getSelection().setBaseAndExtent(p.firstChild, start, p.firstChild, start + 9);
+  });
+  await reader.waitForFunction(() => PdfSelection.status.mode === 'exact'
+    && document.querySelector('.mew-pdf-selection-highlight > div'), null, { timeout: 5000 });
+  assert.deepEqual(await reader.evaluate(() => PdfSelection.status.differences.map(d => [d.html, d.pdf])),
+    [['corrected', 'original']]);
+  const selectPassage = () => {
+    const span = [...document.querySelectorAll('.textLayer span')].find(s => s.textContent.includes('passage'));
+    const start = span.textContent.indexOf('passage');
+    getSelection().removeAllRanges();
+    getSelection().setBaseAndExtent(span.firstChild, start, span.firstChild, start + 7);
+  };
+  await reader.evaluate(selectPassage);
+  await preview.waitForFunction(() => CSS.highlights.get('linked')?.values().next().value?.toString() === 'passage',
+    null, { timeout: 5000 });
+  const combined = await browser.newPage();
+  combined.on('pageerror', error => errors.push(error.message));
+  await combined.route('**/api/reader/settings', route => route.fulfill({ json: { splitView: false, selectionHighlight: true } }));
+  await combined.goto('http://127.0.0.1:41895/reader.html?volume=32&page=151&mode=visual');
+  await combined.waitForFunction(() => window.PdfSelection?.viewer?.pdfDocument && window.readerMonaco?.editor.getModel());
+  const visual = await (await combined.waitForSelector('#visualEditor')).contentFrame();
+  await visual.locator('p').evaluate(p => {
+    const start = p.textContent.indexOf('corrected');
+    getSelection().setBaseAndExtent(p.firstChild, start, p.firstChild, start + 9);
+  });
+  await combined.waitForFunction(() => PdfSelection.status.differences?.some(d => d.pdf === 'original'), null, { timeout: 6000 });
+  await combined.locator('#modeBtn').click();
+  const selectedText = () => readerMonaco.editor.getModel().getValueInRange(readerMonaco.editor.getSelection());
+  assert.equal(await combined.evaluate(selectedText), 'corrected');
+  await combined.evaluate(selectPassage);
+  await combined.waitForFunction(() => PdfSelection.status.mode === 'pdf-selection', null, { timeout: 4000 });
+  assert.equal(await combined.evaluate(selectedText), 'passage');
+  await combined.evaluate(() => {
+    const editor = readerMonaco.editor, start = editor.getValue().indexOf('corrected');
+    editor.setSelection(editor.document.rangeAt(start, start + 9));
+  });
+  await combined.waitForFunction(() => PdfSelection.status.mode === 'exact'
+    && PdfSelection.status.differences.some(d => d.html === 'corrected' && d.pdf === 'original'), null, { timeout: 4000 });
+  await combined.locator('#modeBtn').click();
+  await visual.waitForFunction(() => CSS.highlights.get('linked')?.values().next().value?.toString() === 'corrected',
+    null, { timeout: 4000 });
+  await combined.evaluate(selectPassage);
+  await visual.waitForFunction(() => CSS.highlights.get('linked')?.values().next().value?.toString() === 'passage',
+    null, { timeout: 4000 });
   assert.deepEqual(errors, []);
-  console.log('Split startup: directory ready/rename and reader reload preserve both highlights without navigation.');
+  console.log('Split startup and reload, Preview, combined visual/source switching and bidirectional PDF selections passed.');
 } finally {
   await browser?.close();
   await stopServer(server);

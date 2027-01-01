@@ -55,7 +55,11 @@ try {
   await page.evaluate(() => readerMonaco.editor.setValue('<p>Correction</p>'));
   await page.click('#submitChangeBtn');
   await page.waitForSelector('#issueOpen[href]');
-  assert.match(await page.inputValue('#issuePreview'), /Correction/);
+  assert.equal(await page.locator('#issueChanges pre').evaluate(pre => {
+    const copy = pre.cloneNode(true);
+    copy.querySelectorAll('del').forEach(el => el.remove());
+    return copy.textContent.includes('Correction');
+  }), true);
   assert.match(await page.getAttribute('#issueOpen','href'), /^https:\/\/github.com\/org\/books\/issues\/new/);
   await page.reload();
   await page.waitForFunction(() => window.readerMonaco?.editor.getValue().includes('Correction'));

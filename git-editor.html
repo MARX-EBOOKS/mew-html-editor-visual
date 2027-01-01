@@ -10,11 +10,8 @@
 </head>
 <body>
   <h1>MEW Git 编辑器</h1>
-  <p>保存只写入浏览器草稿。公开仓库可免令牌校改，在平台确认发布 Issue。</p>
+  <p>保存只写入浏览器草稿。仅支持公开仓库，无需令牌。校改只能通过 Issue 提交，请在平台确认发布。</p>
   <form id="connectForm">
-    <label>投稿方式
-      <select id="submission"><option value="issue">Issue（公开仓库）</option><option value="pr">PR / MR</option></select>
-    </label>
     <label>平台
       <select id="provider"><option value="github">GitHub</option><option value="gitlab">GitLab</option></select>
     </label>
@@ -30,42 +27,30 @@
     <label>API 地址
       <input id="apiUrl" type="url" required value="https://api.github.com">
     </label>
-    <label id="tokenField">访问令牌
-      <input id="token" type="password" autocomplete="off" required>
-    </label>
     <button type="submit">进入编辑器</button>
-    <div id="tokenHint" class="hint">令牌只放入当前标签页的 <code>sessionStorage</code>，不会进入 URL、仓库或 Pages 构建产物。GitLab 令牌需要 <code>api</code> 权限。</div>
   </form>
   <script>
     const $ = id => document.getElementById(id);
     // Set to { provider: "github", repository: "owner/repo", branch: "main", root: "" } for direct entry.
     const preset = null;
     function connect(config) {
-      sessionStorage.setItem("mew.git.config", JSON.stringify(config));
-      if (config.submission === "issue") sessionStorage.removeItem("mew.git.token");
-      else sessionStorage.setItem("mew.git.token", $("token").value);
+      sessionStorage.removeItem("mew.git.token");
+      sessionStorage.setItem("mew.git.config", JSON.stringify({ ...config, submission: "issue" }));
       location.replace("public/index.html?git=1" + (location.search ? "&" + location.search.slice(1) : ""));
     }
-    if (preset && !location.pathname.endsWith("/git-editor.html")) connect({ ...preset, submission: "issue" });
+    if (preset && !location.pathname.endsWith("/git-editor.html")) connect(preset);
     const apiDefaults = { github: "https://api.github.com", gitlab: "https://gitlab.com/api/v4" };
     $("provider").onchange = () => $("apiUrl").value = apiDefaults[$("provider").value];
     try {
       const saved = JSON.parse(sessionStorage.getItem("mew.git.config") || "null");
       if (saved) {
-        $("submission").value = saved.submission || "pr";
         for (const key of ["provider", "repository", "branch", "root", "apiUrl"]) if (saved[key] != null) $(key).value = saved[key];
       }
     } catch {}
-    $("submission").onchange = () => {
-      const issue = $("submission").value === "issue";
-      $("tokenField").hidden = $("tokenHint").hidden = issue;
-      $("token").disabled = issue;
-    };
-    $("submission").onchange();
     $("connectForm").onsubmit = event => {
       event.preventDefault();
       const config = Object.fromEntries(["provider", "repository", "branch", "root", "apiUrl"].map(key => [key, $(key).value.trim()]));
-      connect({ ...config, submission: $("submission").value });
+      connect(config);
     };
   </script>
 </body>

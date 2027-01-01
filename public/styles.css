@@ -62,7 +62,11 @@ dialog p { overflow-wrap: anywhere; }
 #issueOpen:not([href]) { color: var(--muted); }
 #issueList { max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
 #issueList label { display: flex; align-items: flex-start; padding: 6px; background: var(--field); border-block-start: 1px solid var(--line); cursor: pointer; }
-#issueList pre { margin: 0; white-space: pre-wrap; min-width: 0; }
+#issueChanges { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; }
+#issueChanges pre { margin: 4px 0 10px; }
+.issueDialog pre { margin: 0; white-space: pre-wrap; min-width: 0; }
+.issueDialog del { background: #e4454540; }
+.issueDialog ins { background: #26b65b40; }
 #issueList input:not(:checked) + pre { opacity: .55; }
 dialog::backdrop { background: #0006; }
 .fileDialogDirectory { color: var(--muted); font-size: 13px; }

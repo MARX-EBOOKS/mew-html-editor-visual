@@ -2,6 +2,61 @@
   "use strict";
   const t = globalThis.MewTranslate || String.raw;
 
+  // A rendered page can use its own text (notes) or the parser's text
+  // (PDF and source selections, including synthetic paragraph breaks).
+  class HtmlTextIndex {
+    constructor(root, raw) {
+      this.doc = root.ownerDocument;
+      this.nodes = [];
+      this.starts = [];
+      this.ends = [];
+      this.raw = raw ?? "";
+      this.crlf = raw?.includes("\r\n");
+      const walker = this.doc.createTreeWalker(root, 4);
+      let cursor = 0;
+      for (let node; (node = walker.nextNode());) {
+        if (!node.length || node.parentElement.closest("script,style,.endOfContent")) continue;
+        if (raw == null) this.raw += node.data;
+        const text = this.crlf ? node.data.replaceAll("\n", "\r\n") : node.data;
+        const start = this.raw.indexOf(text, cursor);
+        if (start < 0) continue;
+        this.nodes.push(node);
+        this.starts.push(start);
+        cursor = start + text.length;
+        this.ends.push(cursor);
+      }
+    }
+    offset(node, pos, end = false) {
+      const text = node.nodeType === 3;
+      if (text) {
+        const i = this.nodes.indexOf(node);
+        if (i < 0) return null;
+        return this.starts[i] + (this.crlf ? node.data.slice(0, pos).replaceAll("\n", "\r\n").length : pos);
+      }
+      const boundary = this.doc.createRange();
+      boundary.setStart(node, pos);
+      const i = this.nodes.findIndex(item => boundary.comparePoint(item, 0) >= 0);
+      if (i < 0) return this.ends.at(-1);
+      return end && i ? this.ends[i - 1] : this.starts[i];
+    }
+    offsets(range) {
+      const start = this.offset(range.startContainer, range.startOffset);
+      const end = range.collapsed ? start : this.offset(range.endContainer, range.endOffset, true);
+      if (start != null && end != null && start <= end) return { start, end };
+    }
+    range(start, end) {
+      if (!(start >= 0 && start < end && end <= this.raw.length)) return null;
+      const a = this.ends.findIndex(value => value > start);
+      const b = this.starts.findLastIndex(value => value < end);
+      if (a < 0 || b < a) return null;
+      const range = this.doc.createRange();
+      const pos = (i, at) => this.raw.slice(this.starts[i], Math.min(this.ends[i], at)).replaceAll("\r\n", "\n").length;
+      range.setStart(this.nodes[a], pos(a, start));
+      range.setEnd(this.nodes[b], pos(b, end));
+      return range;
+    }
+  }
+
   // Each document owns its editor model, version snapshot and derived HTML index.
   class DocumentModel {
     static async load(options) {
@@ -88,6 +143,40 @@
       const a = this.model.getPositionAt(start), b = this.model.getPositionAt(end);
       return { startLineNumber: a.lineNumber, startColumn: a.column,
         endLineNumber: b.lineNumber, endColumn: b.column };
+    }
+    textRange(selection) {
+      const { starts, ends, model } = this.parse();
+      const from = model.getOffsetAt(selection.getStartPosition()), to = model.getOffsetAt(selection.getEndPosition());
+      const start = ends.findIndex(value => value > from);
+      const end = starts.findLastIndex(value => value < to) + 1;
+      if (from < to && start >= 0 && start < end) return { start, end };
+    }
+    // Only send text coordinates in the fragment. Monaco may normalize line endings.
+    selectionHash(span) {
+      if (!span) return "";
+      const { raw } = this.parse();
+      const offset = i => raw.slice(0, i).replaceAll("\r\n", "\n").length;
+      return "#selection=" + offset(span.start) + "-" + offset(span.end);
+    }
+    initialSelection(hash = location.hash) {
+      const match = /^#selection=(\d+)-(\d+)$/.exec(hash);
+      if (!match) return;
+      const { raw } = this.parse();
+      let start = Number(match[1]), end = Number(match[2]);
+      if (!(start < end && end <= raw.length)) return;
+      for (const cr of raw.matchAll(/\r(?=\n)/g)) {
+        if (cr.index < start) start++;
+        if (cr.index < end) end++;
+      }
+      if (end <= raw.length) return { start, end };
+    }
+    revealSelection(editor, hash) {
+      const span = this.initialSelection(hash);
+      if (!span) return;
+      const range = this.rangeAt(span.start, span.end, true);
+      editor.setSelection(range);
+      editor.revealRangeInCenter(range);
+      editor.focus();
     }
     validateEdits(edits) {
       const { source, version } = this.snapshot;
@@ -615,5 +704,5 @@
     return new Promise((resolve, reject) => require(["vs/editor/editor.main"], resolve, reject));
   }
 
-  window.MewEditorCore = { DocumentModel, MonacoController, createChannel, languageForPath, loadMonaco, setMonacoTheme, setupHeaderActions, footer, saveBeforeNavigation };
+  window.MewEditorCore = { HtmlTextIndex, DocumentModel, MonacoController, createChannel, languageForPath, loadMonaco, setMonacoTheme, setupHeaderActions, footer, saveBeforeNavigation };
 })();

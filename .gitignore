@@ -6,3 +6,5 @@ tmp/
 useaicoding.py
 dist-reader/
 dist-reader-*/
+*.code-workspace
+*.lnk

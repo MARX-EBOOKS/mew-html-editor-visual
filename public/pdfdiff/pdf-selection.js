@@ -244,6 +244,8 @@
     if (node) trackSelection(node.ownerDocument);
     let readTimer = null;
     const read = event => {
+      if (event?.selection && event.source !== "visual" && event.source !== "reader.visual")
+        showVisualSelection(editor, event.selection);
       if (syncingPdf || window.ReaderUI?.getSourceEditor && editor !== currentEditor()) return;
       if (event?.source === 'keyboard') ++interactionId;
       if (event?.changes) {
@@ -287,12 +289,43 @@
     visualDocument?.removeEventListener("selectionchange", readVisual);
     visualDocument = doc;
     doc?.addEventListener("selectionchange", readVisual);
+    const editor = doc && window.readerMonaco?.editor, range = editor?.getSelection();
+    if (range && !range.isEmpty()) showVisualSelection(editor, range);
+  }
+  let visualIndex;
+  function visualText(doc, editor) {
+    const index = editor.document.parse();
+    if (visualIndex?.doc !== doc || visualIndex.index !== index) {
+      visualIndex = new window.MewEditorCore.HtmlTextIndex(doc.body, index.raw);
+      visualIndex.index = index;
+    }
+    return visualIndex;
+  }
+  function showVisualSelection(editor, selection) {
+    const doc = visualDocument, view = doc?.defaultView;
+    if (!view?.frameElement || view.frameElement.hidden || !doc.body || editor !== window.readerMonaco?.editor) return;
+    view.CSS.highlights.delete("linked");
+    if (selection.isEmpty() || !editor.document) return;
+    const span = editor.document.textRange(selection);
+    const range = span && visualText(doc, editor).range(span.start, span.end);
+    if (!range) return;
+    doc.getSelection().removeAllRanges();
+    view.CSS.highlights.set("linked", new view.Highlight(range));
+    const rect = range.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > view.innerHeight) view.scrollBy(0, rect.top - view.innerHeight / 3);
   }
   function readVisual({ target: doc }) {
     const range = doc.getSelection();
-    if (!range?.rangeCount || !doc.body?.contains(range.anchorNode)) return;
+    if (doc.defaultView?.frameElement?.hidden || !range?.rangeCount || !doc.body?.contains(range.anchorNode)) return;
+    doc.defaultView.CSS.highlights.delete("linked");
+    const editor = currentEditor(), selected = range.getRangeAt(0);
+    const span = editor?.document && visualText(doc, editor).offsets(selected);
+    if (span) {
+      editor.setSelection(editor.document.rangeAt(span.start, span.end, true), "visual");
+      return;
+    }
     if (range.isCollapsed) return select([]);
-    const selected = range.getRangeAt(0), before = doc.createRange(), after = doc.createRange();
+    const before = doc.createRange(), after = doc.createRange();
     before.selectNodeContents(doc.body); before.setEnd(selected.startContainer, selected.startOffset);
     after.selectNodeContents(doc.body); after.setStart(selected.endContainer, selected.endOffset);
     select([{ text: range.toString().trim(), before: before.toString().trim().slice(-160), after: after.toString().trim().slice(0, 160) }]);
