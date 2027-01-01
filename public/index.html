@@ -108,6 +108,12 @@
     <div id="issueFiles"></div>
     <input id="issueTitle" aria-label="Issue 标题" maxlength="200">
     <textarea id="issueNote" rows="2" placeholder="校改说明（可留空）"></textarea>
+    <label>正文格式
+      <select id="issueFormat">
+        <option value="inline">行内差异（连续原文）</option>
+        <option value="diff">红绿差异（逐项分行）</option>
+      </select>
+    </label>
     <div id="issueChanges"></div>
     <details><summary>Issue 正文</summary>
       <textarea id="issuePreview" readonly spellcheck="false" aria-label="Issue 正文"></textarea>

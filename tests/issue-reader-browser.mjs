@@ -61,6 +61,10 @@ try {
     return copy.textContent.includes('Correction');
   }), true);
   assert.match(await page.getAttribute('#issueOpen','href'), /^https:\/\/github.com\/org\/books\/issues\/new/);
+  await page.selectOption('#issueFormat', 'diff');
+  assert.equal(await page.textContent('#issueChanges pre'), (await page.inputValue('#issuePreview')).split('```diff\n')[1].split('\n```')[0]);
+  await page.selectOption('#issueFormat', 'inline');
+  assert.ok(!(await page.textContent('#issueChanges pre')).includes('\n'));
   await page.reload();
   await page.waitForFunction(() => window.readerMonaco?.editor.getValue().includes('Correction'));
   assert.equal(await page.evaluate(() => MewIssueReader.volumes[2].pdfUrl), 'https://scans.test/special.pdf');

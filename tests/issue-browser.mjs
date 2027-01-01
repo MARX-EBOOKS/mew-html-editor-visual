@@ -84,20 +84,57 @@ try {
   assert.deepEqual(await page.locator('#issueChanges del').allTextContents(), ['o', 'inal']);
   assert.deepEqual(await page.locator('#issueChanges ins').allTextContents(), ['校', '勘']);
   assert.equal(new URL(await page.getAttribute('#issueOpen', 'href')).searchParams.get('body'), body);
-  assert.ok(body.includes('&lt;p&gt;<del>o</del><ins>校</ins>rig<del>inal</del><ins>勘</ins>&lt;/p&gt;'));
-  assert.ok(!body.includes('```diff'));
+  const diff = 'L1  &#60;p&#62;<del><code>o</code></del><ins><code>校</code></ins>rig<del><code>inal</code></del><ins><code>勘</code></ins>&#60;/p&#62;';
+  assert.ok(body.includes(diff), body);
+  assert.ok(!body.includes('```diff') && !body.includes('<br>'));
   assert.ok(!body.includes('private draft'));
+  await page.selectOption('#issueFormat', 'diff');
+  const redGreen = await page.inputValue('#issuePreview');
+  assert.equal(await page.textContent('#issueChanges pre'), redGreen.split('```diff\n')[1].split('\n```')[0]);
+  assert.deepEqual(await page.locator('#issueChanges del').allTextContents(), ['- o', '- inal']);
+  assert.deepEqual(await page.locator('#issueChanges ins').allTextContents(), ['+ 校', '+ 勘']);
+  assert.notEqual(await page.locator('#issueChanges ins').first().evaluate(el => getComputedStyle(el).backgroundColor),
+    await page.locator('#issueChanges del').first().evaluate(el => getComputedStyle(el).backgroundColor));
+  await page.fill('#issueNote', '校改说明 <b>原样</b>');
+  assert.equal(await page.textContent('#issueChanges > div:last-child'), '校改说明 <b>原样</b>');
+  await page.fill('#issueNote', '');
+  assert.ok(redGreen.includes('```diff\n') && redGreen.includes('\n- o\n+ 校\n') && !redGreen.includes('<ins>'));
+  assert.equal(new URL(await page.getAttribute('#issueOpen', 'href')).searchParams.get('body'), redGreen);
+  await page.selectOption('#issueFormat', 'inline');
+  assert.equal(await page.textContent('#issueChanges pre'), 'L1  <p>o校riginal勘</p> ');
+  assert.equal(await page.inputValue('#issuePreview'), body);
   assert.equal(await page.textContent('#saveBtn'), '保存到本地');
-  const other = page.locator('#issueFiles label').filter({ hasText: 'other.html' }).locator('input');
+  const corrections = page.locator('#issueFiles > div > div > div > button');
+  assert.equal(await corrections.count(), 2);
+  await corrections.last().click();
+  const later = await page.inputValue('#issuePreview');
+  assert.equal(await page.textContent('#issueChanges ins'), '勘');
+  assert.match(await page.inputValue('#issueTitle'), /L1 C8/);
+  await corrections.first().click();
+  const first = await page.inputValue('#issuePreview');
+  assert.equal(await page.textContent('#issueChanges ins'), '校');
+  assert.deepEqual(await page.evaluate(async ({ first, later, original }) => {
+    const { applyPatch, parsePatch } = await import('./issue.js');
+    const apply = (text, body) => applyPatch('doc.html', text, parsePatch(body).get('doc.html'));
+    return [apply(original, later), apply(apply(original, later), first)];
+  }, { first, later, original }), ['<p>orig勘</p>\n', text]);
+  await page.locator('#issueFiles > div > div > button').first().click();
+  assert.match(await page.inputValue('#issueTitle'), /doc.html L1$/);
+  assert.equal(await page.inputValue('#issuePreview'), body);
+  await page.locator('#issueFiles > div > button').first().click();
+  assert.doesNotMatch(await page.inputValue('#issueTitle'), / L1/);
+  assert.equal(await page.inputValue('#issuePreview'), body);
+  const other = page.locator('#issueFiles > div').filter({ hasText: 'other.html' }).locator(':scope > input');
   await other.check();
   await page.waitForSelector('#issueOpen[href]');
   assert.match(await page.inputValue('#issuePreview'), /other\.html/);
   await other.uncheck();
   assert.equal(await page.inputValue('#issuePreview'), body);
-  await page.fill('#issueNote', '长'.repeat(1000));
-  assert.equal(new URL(await page.getAttribute('#issueOpen', 'href')).searchParams.has('body'), false);
-  await page.fill('#issueNote', 'x'.repeat(61000));
-  assert.match(await page.textContent('#issueHint'), /下载补丁/);
+  for (const note of ['长'.repeat(1000), 'x'.repeat(61000)]) {
+    await page.fill('#issueNote', note);
+    assert.equal(new URL(await page.getAttribute('#issueOpen', 'href')).searchParams.get('body'), body + note);
+    assert.match(await page.textContent('#issueHint'), /完整正文/);
+  }
   await page.keyboard.press('Escape');
   sha = 'updated';
   await page.click('#submitChangeBtn');
@@ -123,6 +160,7 @@ try {
   const gitlab = new URL(await page.getAttribute('#issueOpen', 'href'));
   assert.equal(gitlab.pathname, '/group/sub/repo/-/work_items/new');
   assert.equal(gitlab.searchParams.get('issue[description]'), await page.inputValue('#issuePreview'));
+  assert.ok(gitlab.searchParams.get('issue[description]').includes('L1  &#60;p&#62;{-o-}{+校+}rig{-inal-}{+勘+}&#60;/p&#62;'));
   await page.goto('https://editor.test/index.html');
   await page.waitForFunction(() => window.mewWorkbench);
   await page.click('#fileMenu summary');
@@ -145,6 +183,96 @@ try {
   await page.click('#issueApply');
   await page.waitForFunction(() => document.querySelector('#issueImportError').textContent);
   assert.equal(await page.evaluate(() => mewWorkbench.editor.getValue()), 'unsaved');
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const { submitIssue } = await import('./issue.js');
+    await submitIssue({ provider: 'github', apiUrl: 'https://api.github.com', repository: 'org/books', branch: 'main', root: '' },
+      [{ path: 'rows.html', original: 'a\nb\nc\n', text: 'FIRST\nSECOND\nTHIRD\n', baseVersion: 'v1' }],
+      'rows.html', async () => {});
+  });
+  const lineButtons = page.locator('#issueFiles > div > div > button');
+  assert.equal(await lineButtons.count(), 3);
+  await lineButtons.nth(1).click();
+  const second = new URL(await page.getAttribute('#issueOpen', 'href'));
+  assert.match(second.searchParams.get('title'), /rows.html L2/);
+  assert.equal(second.searchParams.get('body'), await page.inputValue('#issuePreview'));
+  assert.equal(await page.textContent('#issueChanges ins'), 'SECOND');
+  assert.ok(await page.isDisabled('#issueDiscard'));
+  const downloading = page.waitForEvent('download');
+  await page.click('#issueDownload');
+  const patch = await readFile(await (await downloading).path(), 'utf8');
+  assert.equal(patch, '--- a/rows.html\n+++ b/rows.html\n@@ -2,1 +2,1 @@\n-b\n+SECOND\n');
+  assert.ok(second.searchParams.get('body').includes(Buffer.from(patch).toString('base64')));
+  await page.locator('#issueFiles > div > div > input').last().check();
+  assert.deepEqual(await page.locator('#issueChanges ins').allTextContents(), ['SECOND', 'THIRD']);
+  await lineButtons.last().click();
+  assert.equal(await page.textContent('#issueChanges ins'), 'THIRD');
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const { submitIssue } = await import('./issue.js');
+    await submitIssue({ provider: 'gitea', apiUrl: 'https://git.test', repository: 'org/books', issueRoot: 'books' },
+      [{ path: 'rows.html', original: 'a\nb\nc\nd\n', text: 'new\na\nc\nlast\n', baseVersion: 'v1' }],
+      'rows.html', async () => {});
+  });
+  await lineButtons.last().click();
+  const applySelected = () => page.evaluate(async () => {
+    const { parsePatch, applyPatch } = await import('./issue.js');
+    const path = 'books/rows.html';
+    return applyPatch(path, 'a\nb\nc\nd\n', parsePatch(document.querySelector('#issuePreview').value).get(path));
+  });
+  assert.equal(await applySelected(), 'a\nb\nc\nlast\n');
+  const rows = page.locator('#issueFiles > div > div > input');
+  await rows.nth(1).check();
+  assert.equal(await applySelected(), 'a\nc\nlast\n');
+  await page.locator('#issueFiles > div > input').click();
+  assert.equal(await applySelected(), 'new\na\nc\nlast\n');
+  assert.ok(await page.isEnabled('#issueDiscard'));
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const { submitIssue } = await import('./issue.js');
+    await submitIssue({ provider: 'gitea', apiUrl: 'https://git.test', repository: 'org/books', issueRoot: 'books' },
+      [{ path: 'rows.html', original: 'a\nb\nc\nd\n', text: 'X\nYbZ\nc\nd\n', baseVersion: 'v1' }],
+      'rows.html', async () => {});
+  });
+  await corrections.last().click();
+  assert.equal(await applySelected(), 'a\nbZ\nc\nd\n');
+  await rows.first().check();
+  assert.equal(await applySelected(), 'X\nbZ\nc\nd\n');
+  await lineButtons.last().click();
+  assert.equal(await applySelected(), 'a\nYbZ\nc\nd\n');
+  await page.locator('#issueFiles > div > button').click();
+  assert.equal(await applySelected(), 'X\nYbZ\nc\nd\n');
+  await page.keyboard.press('Escape');
+  const gitea = new URL(await page.evaluate(async () => {
+    const { submitIssue } = await import('./issue.js');
+    const config = { provider: 'gitea', apiUrl: 'https://git.test', repository: 'org/books',
+      issueUrl: 'https://git.test/org/books/issues/new', issueRoot: 'MEW_BRIEF' };
+    const suffix = ' unchanged'.repeat(500);
+    await submitIssue(config, [{ path: '22.html', original: 'Bismarcks z' + suffix, text: '<b>Bismarcks</b> ' + suffix }],
+      '22.html', async () => {});
+    return document.querySelector('#issueOpen').href;
+  }));
+  assert.equal(await corrections.count(), 3);
+  await corrections.first().click();
+  const opening = await page.inputValue('#issuePreview');
+  await corrections.nth(1).click();
+  const closing = await page.inputValue('#issuePreview');
+  assert.ok(closing.length < 500 && !closing.includes('unchanged'));
+  assert.equal(await page.evaluate(async ({ opening, closing }) => {
+    const { applyPatch, parsePatch } = await import('./issue.js');
+    const path = 'MEW_BRIEF/22.html';
+    const apply = (text, body) => applyPatch(path, text, parsePatch(body).get(path));
+    return apply(apply('Bismarcks z', opening), closing);
+  }, { opening, closing }), '<b>Bismarcks</b> z');
+  assert.equal(gitea.pathname, '/org/books/issues/new');
+  assert.ok(gitea.href.length < 7500 && gitea.searchParams.get('body').includes('mew-patch-gzip'));
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => document.querySelector('#importIssueBtn').click());
+  await page.fill('#issueInput', gitea.searchParams.get('body'));
+  await page.click('#issueReview');
+  await page.waitForSelector('#issueList ins');
+  assert.deepEqual(await page.locator('#issueList ins').allTextContents(), ['<b>', '</b>']);
+  assert.ok(gitea.searchParams.get('body').includes('<ins><code>&#60;b&#62;</code></ins>Bismarcks<ins><code>&#60;/b&#62;</code></ins> <del><code>z</code></del>'));
   assert.ok(requests.every(req => req.method() === 'GET' && !req.headers().authorization));
   assert.deepEqual(errors, []);
   console.log('Issue submission, import and undo passed');

@@ -40,3 +40,17 @@ test('Reject traversal, renames, incomplete patches and duplicate files', () => 
   for (const bad of [patch + patch, patch.replace('doc.html', 'rename'), patch.slice(0, -7), 'no patch', patch.replace('+1,1', '+2,1')])
     assert.throws(() => parsePatch(bad));
 });
+
+test('Inline corrections check original text, column order and ambiguous shifts', () => {
+  const path = 'book.html';
+  const patch = (...items) => parsePatch('--- a/book.html\n+++ b/book.html\n' +
+    items.map(item => '@@ mew-inline ' + JSON.stringify(item)).join('\n')).get(path);
+  const first = [0, 1, 'a', 'b', 'BB', 'c'], last = [0, 3, 'c', 'd', 'D', '\n'];
+  assert.equal(applyPatch(path, 'abcd\r\n', patch(first, last)), 'aBBcD\r\n');
+  assert.equal(applyPatch(path, 'aBBcd\r\n', patch(last)), 'aBBcD\r\n');
+  assert.throws(() => applyPatch(path, 'axcd\n', patch(first)));
+  assert.throws(() => applyPatch(path, 'xabcabc\n', patch(first)));
+  assert.throws(() => patch(last, first));
+  assert.throws(() => patch(first, first));
+  assert.throws(() => patch([0, 1, 'a', 'b', 'B']));
+});
